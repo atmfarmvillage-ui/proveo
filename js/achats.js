@@ -596,24 +596,26 @@ function _achatBlocFrais(a, L, F, CR){
   const total = (F||[]).reduce((s,f)=>s+(Number(f.montant)||0),0);
   const peut = (typeof GP_PEUT_PAYER_MP!=='undefined' && GP_PEUT_PAYER_MP===true) || GP_ROLE==='admin';
   const liste = (F||[]).length ? `<table class="tbl" style="font-size:11px">
-      <thead><tr><th>Date</th><th>Frais</th><th class="num">Montant</th><th></th></tr></thead><tbody>
+      <thead><tr><th>Date</th><th>Frais</th><th>Réparti</th><th class="num">Montant</th><th></th></tr></thead><tbody>
       ${F.map(f=>`<tr>
         <td>${String(f.date||'').slice(0,10)}</td>
-        <td>${String(f.libelle||'').replace(/</g,'&lt;')}</td>
+        <td>${String(f.libelle||'').replace(/</g,'&lt;')}${f.depense_id?'<div style="font-size:9.5px;color:var(--textm)">💵 sorti de caisse</div>':''}</td>
+        <td style="font-size:10.5px;color:var(--textm)">${(typeof fraisAuPoids==='function'&&fraisAuPoids(f.libelle))?'au kilo':'à la valeur'}</td>
         <td class="num" style="color:var(--red)">${fmt(f.montant)} F</td>
         <td class="num">${(peut&&!clos)?`<button class="btn btn-red btn-sm" onclick="supprimerFraisAchat('${f.id}','${a.id}')" title="Retirer ce frais">✕</button>`:''}</td>
       </tr>`).join('')}
-      <tr style="font-weight:700"><td colspan="2">TOTAL FRAIS</td>
+      <tr style="font-weight:700"><td colspan="3">TOTAL FRAIS</td>
         <td class="num" style="color:var(--red)">${fmt(total)} F</td><td></td></tr>
       </tbody></table>` : '<div style="color:var(--textm);font-size:12px">Aucun frais annexe.</div>';
 
   // Le coût réel, ligne par ligne. Répartir au prorata de la VALEUR revient à
   // appliquer le même coefficient partout : on l'affiche, ça se vérifie en une
   // division.
-  const detail = (CR && CR.coef > 0) ? `
+  const detail = (CR && (CR.coef > 0 || CR.parKg > 0)) ? `
     <div style="font-size:11px;color:var(--textm);margin:8px 0 4px">
-      Coût réel = prix fournisseur + <b>${Math.round(CR.coef*1000)/10} %</b>
-      (${fmt(CR.totalFrais)} F de frais sur ${fmt(CR.totalValeur)} F de marchandise)
+      Coût réel = prix fournisseur
+      ${CR.coef>0?` + <b>${Math.round(CR.coef*1000)/10} %</b> (${fmt(CR.totalFraisValeur)} F à la valeur, sur ${fmt(CR.totalValeur)} F de marchandise)`:''}
+      ${CR.parKg>0?` + <b>${Math.round(CR.parKg*10)/10} F/kg</b> (${fmt(CR.totalFraisPoids)} F de transport sur ${fmt(CR.totalKg)} kg reçus)`:''}
     </div>
     <table class="tbl" style="font-size:11px"><thead><tr>
       <th>Ingrédient</th><th class="num">Prix fournisseur</th><th class="num">Part des frais</th><th class="num">Coût réel</th>
@@ -627,18 +629,22 @@ function _achatBlocFrais(a, L, F, CR){
     </tbody></table>` : '';
 
   const form = (peut && !clos) ? `
-    <div style="display:grid;grid-template-columns:1.4fr 1fr 1fr auto;gap:6px;align-items:end;margin-top:8px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:6px;align-items:end;margin-top:8px">
       <div class="fr" style="margin:0"><label>Frais</label>
-        <input id="af_lib" type="text" placeholder="Dédouanement, transport…"></div>
+        <input id="af_lib" type="text" placeholder="Transport, dédouanement…"></div>
       <div class="fr" style="margin:0"><label>Montant</label>
         <input id="af_montant" type="number" min="0" step="1"></div>
       <div class="fr" style="margin:0"><label>Date</label>
         <input id="af_date" type="date" value="${new Date().toISOString().slice(0,10)}"></div>
+      <div class="fr" style="margin:0"><label>Payé par</label>
+        <select id="af_caisse"><option value="">— Qui a payé ? —</option></select></div>
       <button class="btn btn-g btn-sm" onclick="ajouterFraisAchat('${a.id}')">+ Ajouter</button>
     </div>
     <div style="font-size:10.5px;color:var(--textm);margin-top:4px">
-      Saisis le frais le jour où tu le <b>paies</b>. Il renchérit le kilo pour les
-      prochains lots — <b>les lots déjà produits gardent leur coût</b>.
+      Saisis le frais le jour où tu le <b>paies</b> : avec une caisse, l'argent en sort et la dépense
+      est créée — <b>ne la saisis pas une 2ᵉ fois</b> dans Dépenses. Le transport se répartit
+      <b>au kilo</b>, la douane <b>à la valeur</b>. Il renchérit le kilo pour les prochains lots —
+      <b>les lots déjà produits gardent leur coût</b>.
     </div>` : '';
 
   const cloture = !peut ? '' : (clos
@@ -658,12 +664,21 @@ async function ajouterFraisAchat(achatId){
   const lib=(document.getElementById('af_lib')||{}).value||'';
   const mt=(document.getElementById('af_montant')||{}).value||0;
   const dt=(document.getElementById('af_date')||{}).value||'';
-  const r=await achatFraisAjouter(achatId, lib, mt, dt, null);
+  // Le choix de la caisse est OBLIGATOIRE et jamais pré-rempli : une case
+  // « sortir l'argent » pré-cochée a déjà fabriqué 138 300 F de fausses dépenses.
+  const cEl=document.getElementById('af_caisse');
+  const choix=(cEl&&cEl.value)||'';
+  if(!choix){
+    if(cEl){ cEl.style.borderColor='var(--red)'; cEl.focus(); }
+    notify('Dis qui a payé ce frais : une caisse, ou « déjà enregistré en dépense ».','r'); return;
+  }
+  const r=await achatFraisAjouter(achatId, lib, mt, dt, choix==='deja'?null:choix);
   if(r.error){ notify(r.error,'r'); return; }
   // Le coût réel se recalcule, et on DIT ce que ça ne change pas.
   const app=await achatAppliquerCoutReel(achatId);
-  let msg='Frais ajouté ✓';
+  let msg='Frais ajouté ✓'+(r.depense?' · '+fmt(Number(mt)||0)+' F sortis de la caisse':'');
   if(app && app.calc && app.calc.coef>0) msg+=' · coût réel +'+(Math.round(app.calc.coef*1000)/10)+' %';
+  if(app && app.calc && app.calc.parKg>0) msg+=' · +'+(Math.round(app.calc.parKg*10)/10)+' F/kg de transport';
   try{
     const{data:st}=await SB.from('gp_stock_mp').select('date').eq('achat_id',achatId)
       .eq('admin_id',GP_ADMIN_ID).order('date').limit(1);
@@ -675,13 +690,11 @@ async function ajouterFraisAchat(achatId){
 }
 
 async function supprimerFraisAchat(fraisId, achatId){
-  if(!confirm('Retirer ce frais ? Le coût réel sera recalculé.')) return;
-  try{
-    const{error}=await SB.from('gp_achats_frais').delete().eq('id',fraisId).eq('admin_id',GP_ADMIN_ID);
-    if(error) throw error;
-  }catch(e){ notify('Suppression impossible : '+((e&&e.message)||e),'r'); return; }
+  if(!confirm('Retirer ce frais ? Le coût réel sera recalculé.\nS\'il avait été payé par une caisse, l\'argent y revient et la dépense est retirée.')) return;
+  const r=await achatFraisRetirer(fraisId);
+  if(r.error){ notify('Suppression impossible : '+r.error,'r'); return; }
   await achatAppliquerCoutReel(achatId);
-  notify('Frais retiré ✓ · coût recalculé','gold');
+  notify('Frais retiré ✓ · coût recalculé'+(r.rendu?' · '+fmt(r.rendu)+' F rendus à la caisse':''),'gold');
   await voirDetailAchat(achatId);
 }
 
@@ -1300,6 +1313,15 @@ async function voirDetailAchat(id){
       </button>
     </div>`:''}`;
   modal.style.display='flex';
+  // Caisses du formulaire de frais : jamais pré-sélectionnées (choix conscient).
+  if(document.getElementById('af_caisse') && typeof remplirSelectCaisses==='function'){
+    remplirSelectCaisses('af_caisse','— Qui a payé ? —').then(()=>{
+      const s=document.getElementById('af_caisse'); if(!s) return;
+      s.value='';
+      const o=document.createElement('option'); o.value='deja';
+      o.textContent='Déjà enregistré en dépense (ne rien sortir)'; s.appendChild(o);
+    }).catch(()=>{});
+  }
 }
 
 function populateIngredientsAchat(){
