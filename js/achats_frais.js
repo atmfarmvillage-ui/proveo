@@ -35,28 +35,46 @@
 
 // ── LE CALCUL (pur, testable hors navigateur) ──────────────────────────────
 // Rend, pour chaque ligne, son coût unitaire RÉEL = prix fournisseur + sa part
-// de frais. `lignes` : [{id, prix_unitaire, qte_recue|qte_commandee}].
+// de frais. `lignes` : [{id, prix_unitaire, qte_recue|qte_commandee}] (qté en kg).
+//
+// DEUX RÈGLES SELON LA NATURE DU FRAIS (DG, 30/11/2026) :
+//   • la DOUANE et les frais liés au prix → au prorata de la VALEUR (même
+//     coefficient partout : « + X % ») ;
+//   • le TRANSPORT et la manutention → au KILO reçu : dans le camion, un sac de
+//     prémix pèse autant qu'un sac de maïs, il ne doit pas payer plus de
+//     transport parce qu'il est plus cher (« + Y F/kg »).
+// Le libellé décide ; il est affiché, donc la règle appliquée se voit.
+const _FRAIS_AU_POIDS = /transport|camion|fret|chargement|d[ée]chargement|manutention|livraison|porteur|tricycle/i;
+function fraisAuPoids(libelle){ return _FRAIS_AU_POIDS.test(String(libelle || '')); }
+
 function coutReelAchat(lignes, frais){
   const L = (lignes || []).filter(l => l);
-  const totalFrais = (frais || []).reduce((s, f) => s + (Number(f.montant) || 0), 0);
+  const F = frais || [];
   const qteDe = l => Number(l.qte_recue) > 0 ? Number(l.qte_recue) : (Number(l.qte_commandee) || 0);
   const valeurDe = l => qteDe(l) * (Number(l.prix_unitaire) || 0);
   const totalValeur = L.reduce((s, l) => s + valeurDe(l), 0);
-  // Pas de valeur, ou pas de frais : le coût reste le prix fournisseur. On ne
-  // divise jamais par zéro et on n'invente aucune répartition.
-  const coef = (totalValeur > 0 && totalFrais > 0) ? (totalFrais / totalValeur) : 0;
+  const totalKg = L.reduce((s, l) => s + qteDe(l), 0);
+  const totalFrais = F.reduce((s, f) => s + (Number(f.montant) || 0), 0);
+  let totalFraisPoids = F.filter(f => fraisAuPoids(f.libelle)).reduce((s, f) => s + (Number(f.montant) || 0), 0);
+  let totalFraisValeur = totalFrais - totalFraisPoids;
+  // Aucun kilo connu : on ne peut pas répartir au poids → à la valeur, plutôt
+  // que de perdre le frais.
+  if(!(totalKg > 0) && totalFraisPoids > 0){ totalFraisValeur += totalFraisPoids; totalFraisPoids = 0; }
+  // Jamais de division par zéro ; sans frais, le coût reste le prix fournisseur.
+  const coef = (totalValeur > 0 && totalFraisValeur > 0) ? (totalFraisValeur / totalValeur) : 0;
+  const parKg = (totalKg > 0 && totalFraisPoids > 0) ? (totalFraisPoids / totalKg) : 0;
   const out = {};
   L.forEach(l => {
     const pu = Number(l.prix_unitaire) || 0;
     const q = qteDe(l);
     out[l.id] = {
       prix_fournisseur: pu,
-      part_frais: Math.round(pu * coef * q),          // ce que cette ligne supporte
-      prix_reel: Math.round(pu * (1 + coef)),         // au prorata de la valeur
+      part_frais: Math.round(pu * coef * q + parKg * q),   // ce que cette ligne supporte
+      prix_reel: Math.round(pu * (1 + coef) + parKg),     // valeur (%) + poids (F/kg)
       quantite: q,
     };
   });
-  return { coef, totalFrais, totalValeur, lignes: out };
+  return { coef, parKg, totalFrais, totalFraisValeur, totalFraisPoids, totalValeur, totalKg, lignes: out };
 }
 
 // ── LECTURE ────────────────────────────────────────────────────────────────
@@ -85,26 +103,76 @@ async function achatLotsDepuis(dateEntree){
 }
 
 // ── ÉCRITURE D'UN FRAIS ────────────────────────────────────────────────────
-// L'argent sort par le MÊME chemin que les paiements fournisseur : on ne
-// réécrit pas la mécanique de caisse, on la réutilise.
+// UNE SEULE SAISIE (DG, 30/11/2026) : avec une caisse, le frais entre dans le
+// coût ET l'argent sort — par le chemin des dépenses (`gp_depenses` +
+// `_debiterCaisseDepense`), donc il apparaît aussi dans Dépenses et dans le
+// relevé de la caisse. Sans caisse (« déjà payé ailleurs »), il ne touche qu'au coût.
+// Si l'argent ne peut pas sortir, le frais est RETIRÉ : jamais un coût
+// sans sa sortie de caisse annoncée.
 async function achatFraisAjouter(achatId, libelle, montant, date, caisseId){
-  const m = Number(montant) || 0;
-  if(!libelle || !String(libelle).trim()) return { error: 'Donne un libellé au frais (dédouanement, transport…).' };
+  const m = Math.round(Number(montant) || 0);
+  const lib = String(libelle || '').trim();
+  if(!lib) return { error: 'Donne un libellé au frais (dédouanement, transport…).' };
   if(m <= 0) return { error: 'Le montant doit être supérieur à zéro.' };
+  const jour = date || new Date().toISOString().slice(0,10);
+  const qui = (typeof GP_USER!=='undefined' && GP_USER && GP_USER.email) ? String(GP_USER.email).split('@')[0] : null;
   try{
-    const{data:a}=await SB.from('gp_achats').select('cloture_le,ref').eq('id',achatId).maybeSingle();
+    const{data:a}=await SB.from('gp_achats').select('cloture_le,ref,fournisseur_nom').eq('id',achatId).maybeSingle();
     if(a && a.cloture_le){
       return { error: 'Cet achat est clôturé le '+String(a.cloture_le).slice(0,10)+'. Rouvre-le d\'abord si un frais manque.' };
     }
     const{data:f,error}=await SB.from('gp_achats_frais').insert({
-      admin_id:GP_ADMIN_ID, achat_id:achatId,
-      libelle:String(libelle).trim(), montant:m,
-      date:date || new Date().toISOString().slice(0,10),
-      caisse_id:caisseId || null,
-      cree_par_nom:(typeof GP_USER!=='undefined' && GP_USER && GP_USER.email) ? String(GP_USER.email).split('@')[0] : null,
+      admin_id:GP_ADMIN_ID, achat_id:achatId, libelle:lib, montant:m, date:jour,
+      caisse_id:caisseId || null, cree_par_nom:qui,
     }).select().maybeSingle();
     if(error) throw error;
-    return { frais:f };
+    if(!caisseId) return { frais:f };
+
+    // L'argent sort : une dépense liée à l'achat, débitée de la caisse choisie.
+    let dep = null;
+    try{
+      const r = await SB.from('gp_depenses').insert({
+        admin_id:GP_ADMIN_ID,
+        saisi_par:(typeof GP_USER!=='undefined' && GP_USER) ? GP_USER.id : null,
+        date:jour,
+        categorie: fraisAuPoids(lib) ? 'transport' : 'autre',
+        description: lib + ' — achat ' + ((a && a.ref) || '') + ((a && a.fournisseur_nom) ? ' (' + a.fournisseur_nom + ')' : ''),
+        montant:m,
+        point_vente:(typeof GP_POINT_VENTE!=='undefined' && GP_POINT_VENTE) || 'Production',
+      }).select().maybeSingle();
+      if(r.error) throw r.error;
+      dep = r.data;
+      await _debiterCaisseDepense(dep, caisseId);
+      try{ await SB.from('gp_depenses').update({caisse_debitee:true}).eq('id',dep.id); }catch(_){}
+      const u = await SB.from('gp_achats_frais').update({depense_id:dep.id}).eq('id',f.id);
+      if(u.error) throw u.error;
+      return { frais:{...f, depense_id:dep.id}, depense:dep };
+    }catch(e){
+      // Retour arrière : ni frais, ni dépense à moitié faits.
+      try{ if(dep) await SB.from('gp_mouvements_caisse').delete().eq('depense_id',dep.id).eq('admin_id',GP_ADMIN_ID); }catch(_){}
+      try{ if(dep) await SB.from('gp_depenses').delete().eq('id',dep.id); }catch(_){}
+      try{ await SB.from('gp_achats_frais').delete().eq('id',f.id); }catch(_){}
+      return { error:'L\'argent n\'a pas pu sortir de la caisse (' + ((e && e.message) || e) + ') — rien n\'a été enregistré, réessaie.' };
+    }
+  }catch(e){ return { error:(e && e.message) || String(e) }; }
+}
+
+// Retirer un frais : s'il avait sorti de l'argent, la dépense et son mouvement
+// de caisse partent avec lui (l'argent revient dans la caisse).
+async function achatFraisRetirer(fraisId){
+  try{
+    const{data:f,error:e0}=await SB.from('gp_achats_frais').select('*').eq('id',fraisId).eq('admin_id',GP_ADMIN_ID).maybeSingle();
+    if(e0) throw e0;
+    if(!f) return { error:'Frais introuvable.' };
+    if(f.depense_id){
+      const m=await SB.from('gp_mouvements_caisse').delete().eq('depense_id',f.depense_id).eq('admin_id',GP_ADMIN_ID);
+      if(m.error) throw m.error;
+      const d=await SB.from('gp_depenses').delete().eq('id',f.depense_id);
+      if(d.error) throw d.error;
+    }
+    const{error}=await SB.from('gp_achats_frais').delete().eq('id',fraisId).eq('admin_id',GP_ADMIN_ID);
+    if(error) throw error;
+    return { rendu: f.depense_id ? Number(f.montant)||0 : 0 };
   }catch(e){ return { error:(e && e.message) || String(e) }; }
 }
 
@@ -180,6 +248,8 @@ function achatsEngagesNonRecus(achats, paiements, frais){
 
 if(typeof window!=='undefined'){
   window.coutReelAchat = coutReelAchat;
+  window.fraisAuPoids = fraisAuPoids;
+  window.achatFraisRetirer = achatFraisRetirer;
   window.achatFraisLire = achatFraisLire;
   window.achatLotsDepuis = achatLotsDepuis;
   window.achatFraisAjouter = achatFraisAjouter;
@@ -188,3 +258,4 @@ if(typeof window!=='undefined'){
   window.achatRouvrir = achatRouvrir;
   window.achatsEngagesNonRecus = achatsEngagesNonRecus;
 }
+if(typeof module!=='undefined' && module.exports){ module.exports = { coutReelAchat, fraisAuPoids }; }
