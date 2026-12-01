@@ -2851,18 +2851,27 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
     <div style="font-size:11px;line-height:1.45;color:var(--textm);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:12px">
       Cette fiche décrit le produit et ses prix. <b>La quantité ne se saisit pas ici</b> : chaque arrivage entre par <b>📥 Réception</b>, avec sa propre date de péremption et son point de vente.
     </div>
-    <!-- La photo part à KEPELA, qui lit l'étiquette et remplit les champs VIDES -->
+    <!-- COMME ZONEO (DG 01/12) : on prend la photo, KEPELA fait le reste —
+         il lit l'étiquette (champs VIDES seulement) et la photo est détourée
+         sur fond blanc d'office ; l'originale est gardée (↩️). -->
+    <input type="hidden" id="vcat_photo_orig">
     <div style="display:flex;gap:12px;align-items:flex-start;margin-bottom:10px">
-      <div id="vcat_photo_prev" style="width:74px;height:74px;flex:0 0 74px;border-radius:10px;border:1px dashed var(--border);background-size:cover;background-position:center;display:flex;align-items:center;justify-content:center;font-size:22px;color:var(--textm)">📷</div>
+      <div id="vcat_photo_prev" onclick="document.getElementById('vcat_photo_cam').click()" title="Prendre la photo"
+        style="width:110px;height:110px;flex:0 0 110px;border-radius:12px;border:2px dashed var(--border);background-color:#fff;background-size:contain;background-repeat:no-repeat;background-position:center;display:flex;align-items:center;justify-content:center;font-size:34px;color:var(--textm);cursor:pointer">📷</div>
       <div style="flex:1;min-width:0">
+        <div style="font-weight:700;font-size:12.5px;margin-bottom:6px">📷 Prends la photo du produit — KEPELA fait le reste</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
-          <label class="btn btn-out btn-sm" style="cursor:pointer">📷 Photo<input type="file" id="vcat_photo_cam" accept="image/*" capture="environment" onchange="vetoPhotoUpload(this)" style="display:none"></label>
+          <label class="btn btn-g btn-sm" style="cursor:pointer">📷 Photo<input type="file" id="vcat_photo_cam" accept="image/*" capture="environment" onchange="vetoPhotoUpload(this)" style="display:none"></label>
           <label class="btn btn-out btn-sm" style="cursor:pointer">🖼️ Galerie<input type="file" id="vcat_photo_file" accept="image/*" onchange="vetoPhotoUpload(this)" style="display:none"></label>
           <button class="btn btn-red btn-sm" id="vcat_photo_del" onclick="vetoPhotoRetirer()" style="display:none">✕</button>
+          <button class="btn btn-g btn-sm" id="vcat_photo_jolie" onclick="vetoRendreJolie()" style="display:none">✨ Rendre la photo jolie</button>
+          <button class="btn btn-out btn-sm" id="vcat_photo_revert" onclick="vetoRemettreOriginale()" style="display:none">↩️ Remettre l'originale</button>
         </div>
-        <div id="vcat_photo_info" style="font-size:10px;color:var(--textm);margin-top:5px;line-height:1.4">Prise de vue ou galerie — l'image est réduite avant l'envoi.</div>
+        <div id="vcat_photo_info" style="font-size:10.5px;color:var(--textm);margin-top:5px;line-height:1.4">Prise de vue ou galerie — l'image est réduite avant l'envoi.</div>
+        <div id="vcat_photo_jinfo" style="font-size:10.5px;color:var(--textm);margin-top:3px;line-height:1.4"></div>
       </div>
     </div>
+    <div id="vcat_photo_cmp" style="display:none;margin:0 0 10px;border:1px solid var(--border);border-radius:12px;padding:10px;background:var(--card)"></div>
     <div class="fr"><label>Nom *</label><input type="text" id="vcat_nom" placeholder="Ex: Vaccin Newcastle · Mangeoire 10 kg"></div>
     <div class="fg2">
       <div class="fr"><label>Catégorie</label><select id="vcat_cat" onchange="vetoPrixHint()"></select></div>
@@ -4000,7 +4009,7 @@ try{
 <script src="js/reversements.js?v=2.26.2"></script>
 <script src="js/paiements_mp.js?v=2.28.0"></script>
 <script src="js/stock_pf.js?v=2.27.0"></script>
-<script src="js/veto.js?v=3.6.0"></script>
+<script src="js/veto.js?v=3.7.0"></script>
 <script src="js/alertes.js?v=2.27.0"></script>
 <script src="js/exports.js?v=2.26.1"></script>
 <script src="js/bilanss.js?v=2.26.1"></script>
