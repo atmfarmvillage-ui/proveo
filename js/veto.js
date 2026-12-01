@@ -332,6 +332,8 @@ function vetoOuvrirProduit(id){
   set('vcat_desc', p?(p.description||''):'');
   set('vcat_soigne', p?(p.soigne||''):'');
   set('vcat_migna_prix', p?(p.migna_prix||''):'');
+  set('vcat_photo_orig', p?(p.photo_originale_url||''):'');
+  _vPhotoCmpFermer();
   vetoPhotoSet(p?(p.photo_url||''):'');
   const info=document.getElementById('vcat_photo_info');
   if(info) info.textContent='Prise de vue ou galerie — l\'image est réduite avant l\'envoi.';
@@ -373,17 +375,34 @@ async function saveProduitVeto(){
     description:g('vcat_desc').trim()||null,
     soigne:g('vcat_soigne').trim()||null,
     photo_url:g('vcat_photo').trim()||null,
+    // L'originale n'a de sens que si la photo affichée est autre chose.
+    photo_originale_url:(g('vcat_photo_orig').trim() && g('vcat_photo_orig').trim()!==g('vcat_photo').trim()) ? g('vcat_photo_orig').trim() : null,
     migna_prix:+g('vcat_migna_prix')||null,
     actif:true,
   };
   const id=g('vcat_id');
-  let error;
-  if(id){ ({error}=await SB.from('gp_produits_veto').update(rec).eq('id',id).eq('admin_id',GP_ADMIN_ID)); }
-  else  { ({error}=await SB.from('gp_produits_veto').insert(rec)); }
+  const ecrire=async r=> id
+    ? SB.from('gp_produits_veto').update(r).eq('id',id).eq('admin_id',GP_ADMIN_ID)
+    : SB.from('gp_produits_veto').insert(r);
+  let{error}=await ecrire(rec);
+  // Colonne pas encore créée en base : on enregistre quand même le produit
+  // (seul le retour à l'originale est perdu) et on le DIT.
+  let avertOrig='';
+  if(error && /photo_originale_url/.test(error.message||'')){
+    delete rec.photo_originale_url;
+    ({error}=await ecrire(rec));
+    if(!error) avertOrig=' (photo d\'origine non gardée : colonne photo_originale_url absente en base)';
+  }
   if(error){ if(err)err.textContent='Erreur : '+error.message; return; }
   vetoFermerProduit();
   await renderVeto();
-  if(id){ notify(`Produit "${nom}" modifié ✓`,'gold'); return; }
+  if(id){
+    notify(`Produit "${nom}" modifié ✓`+avertOrig, avertOrig?'r':'gold');
+    // Déjà sur MIGNA : la fiche suit (photo, nom, prix…).
+    const p=GP_VETO_CATALOGUE.find(x=>x.id===id);
+    if(p && p.migna_produit_id) vetoSyncMignaDispo(id);
+    return;
+  }
   // Un produit qui vient d'être créé n'a pas de stock, et c'est la question que
   // tout le monde se pose en fermant la fiche. On y conduit au lieu de
   // l'expliquer : produit pré-sélectionné dans la Réception, curseur sur la
@@ -442,8 +461,18 @@ function vetoPhotoSet(url){
     prev.textContent = url ? '' : '📷';
   }
   if(del) del.style.display = url ? '' : 'none';
+  // ✨ proposé tant que la photo n'est pas déjà détourée ; ↩️ dès qu'une
+  // originale est gardée et qu'on ne l'affiche pas.
+  const jolie=document.getElementById('vcat_photo_jolie');
+  const rev=document.getElementById('vcat_photo_revert');
+  const orig=((document.getElementById('vcat_photo_orig')||{}).value||'');
+  if(jolie) jolie.style.display = (url && !_vPhotoEstJolie(url)) ? '' : 'none';
+  if(rev) rev.style.display = (orig && url && url!==orig) ? '' : 'none';
 }
+function _vPhotoEstJolie(url){ return /_jolie\.jpg(\?|$)/.test(String(url||'')); }
 function vetoPhotoRetirer(){
+  const o=document.getElementById('vcat_photo_orig'); if(o) o.value='';
+  _vPhotoCmpFermer();
   vetoPhotoSet('');
   ['vcat_photo_file','vcat_photo_cam'].forEach(id=>{const e=document.getElementById(id); if(e)e.value='';});
   const info=document.getElementById('vcat_photo_info'); if(info) info.textContent='Photo retirée.';
@@ -476,8 +505,10 @@ async function vetoPhotoUpload(input){
     const u=data&&data.publicUrl;
     if(!u) throw new Error('URL introuvable');
     vetoPhotoSet(u);
-    if(info) info.textContent='✅ Photo ajoutée — ✨ KEPELA lit l\'étiquette…';
-    vetoFicheDepuisPhoto(blob);
+    if(info) info.textContent='✅ Photo ajoutée — ✨ KEPELA lit l\'étiquette et détoure la photo…';
+    _vPhotoCmpFermer();
+    vetoFicheDepuisPhoto(blob);      // remplit nom / famille / unité / description / soigne (champs VIDES)
+    _vPhotoJolieAuto(blob, u);       // ✨ détourée d'office (comme ZONEO) — l'originale reste, ↩️ la remet
   }catch(e){
     // Jamais de repli muet : on dit la raison.
     if(info) info.textContent = /jwt|expired|exp claim/i.test((e&&e.message)||'')
@@ -485,6 +516,200 @@ async function vetoPhotoUpload(input){
       : '⚠️ Envoi impossible ('+((e&&e.message)||e)+').';
   }
   input.value='';
+}
+
+// ══════════════════════════════════════════════════
+// ✨ PHOTO JOLIE — comme ZONEO (DG 01/12/2026 : « on prend photo et KEPELA
+// fait le reste »). Le serveur PROVENDA (proveo-ia /photo/detourer) découpe
+// le produit et le pose sur un carré blanc. L'ORIGINALE est toujours gardée
+// (photo_originale_url) : un sachet transparent ou un flacon tenu à la main
+// se découpe mal, et « ↩️ Remettre l'originale » la rend à tout moment.
+// Un moteur, trois usages : la photo qu'on vient de prendre, le bouton ✨
+// de la fiche, et le lot « Toutes les photos jolies ».
+// ══════════════════════════════════════════════════
+let _vJolieBlob=null, _vJolieObj=null;
+function _vJInfo(t){ const e=document.getElementById('vcat_photo_jinfo'); if(e) e.textContent=t||''; }
+function _vPhotoCmpFermer(){
+  const c=document.getElementById('vcat_photo_cmp'); if(c){ c.style.display='none'; c.innerHTML=''; }
+  if(_vJolieObj){ try{ URL.revokeObjectURL(_vJolieObj); }catch(_){} }
+  _vJolieBlob=null; _vJolieObj=null;
+  _vJInfo('');
+}
+async function _vDetourerBlob(blob, token){
+  const r=await fetch(_vIaBase()+'/photo/detourer',{ method:'POST',
+    headers:{'content-type':blob.type||'image/jpeg', Authorization:'Bearer '+token}, body:blob });
+  if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.error||('erreur '+r.status)); }
+  const out=await r.blob();
+  if(!out || !out.size) throw new Error('image vide');
+  return out;
+}
+// Même bucket et même premier dossier que la photo d'origine (les policies du
+// bucket ne couvrent que logos/<admin_id>/…).
+async function _vEnvoyerJolie(blob){
+  const path=`logos/${GP_ADMIN_ID}/veto_${Date.now()}_${Math.random().toString(36).slice(2,7)}_jolie.jpg`;
+  let{error}=await SB.storage.from('gp-logos').upload(path, blob, {upsert:true, contentType:'image/jpeg'});
+  if(error && /jwt|expired|exp claim/i.test(error.message||'')){
+    try{ await SB.auth.refreshSession(); }catch(_){}
+    ({error}=await SB.storage.from('gp-logos').upload(path, blob, {upsert:true, contentType:'image/jpeg'}));
+  }
+  if(error) throw error;
+  const{data}=SB.storage.from('gp-logos').getPublicUrl(path);
+  if(!(data && data.publicUrl)) throw new Error('URL introuvable');
+  return data.publicUrl;
+}
+
+// La photo qu'on vient de prendre : détourée d'office. On ne remplace QUE si
+// la photo affichée est toujours celle-là (on a pu en reprendre une entre-temps).
+async function _vPhotoJolieAuto(blob, urlOrigine){
+  _vJInfo('✨ Détourage de la photo…');
+  try{
+    const token=await _vToken(); if(!token){ _vJInfo('⚠️ Session expirée — détourage non fait (essaie ✨).'); return; }
+    const jolie=await _vDetourerBlob(blob, token);
+    const u=await _vEnvoyerJolie(jolie);
+    const cur=((document.getElementById('vcat_photo')||{}).value||'').trim();
+    if(cur!==urlOrigine) return;
+    const o=document.getElementById('vcat_photo_orig'); if(o) o.value=urlOrigine;
+    vetoPhotoSet(u);
+    _vJInfo('✨ Photo détourée sur fond blanc — « ↩️ Remettre l\'originale » si le découpage est raté.');
+  }catch(e){
+    // Jamais de silence : on dit pourquoi, la photo d'origine reste.
+    _vJInfo('Photo gardée telle quelle (détourage impossible : '+((e&&e.message)||e)+' — essaie ✨).');
+  }
+}
+
+// Le bouton ✨ de la fiche : AVANT / APRÈS, et on CHOISIT.
+async function vetoRendreJolie(){
+  const url=((document.getElementById('vcat_photo')||{}).value||'').trim();
+  const btn=document.getElementById('vcat_photo_jolie');
+  if(!url){ _vJInfo('Ajoute d\'abord une photo.'); return; }
+  const token=await _vToken();
+  if(!token){ _vJInfo('⚠️ Session expirée — reconnecte-toi puis réessaie.'); return; }
+  if(btn){ btn.disabled=true; btn.textContent='⏳ Détourage…'; }
+  _vJInfo('✨ Détourage en cours (quelques secondes)…');
+  try{
+    const src=await fetch(url,{cache:'no-store'});
+    if(!src.ok) throw new Error('photo illisible ('+src.status+')');
+    _vJolieBlob=await _vDetourerBlob(await src.blob(), token);
+    _vJolieObj=URL.createObjectURL(_vJolieBlob);
+    const cmp=document.getElementById('vcat_photo_cmp');
+    if(cmp){
+      const vig=(u,t)=>`<div style="flex:1;min-width:110px;text-align:center"><div style="font-size:11px;font-weight:700;margin-bottom:4px">${t}</div><img src="${_vEsc(u)}" alt="" style="width:100%;max-width:200px;aspect-ratio:1/1;object-fit:contain;background:#fff;border:1px solid var(--border);border-radius:10px"></div>`;
+      cmp.innerHTML=`<div style="display:flex;gap:10px;flex-wrap:wrap">${vig(url,'Avant')}${vig(_vJolieObj,'Après ✨')}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+          <button type="button" class="btn btn-g btn-sm" onclick="vetoGarderJolie()">✅ Garder la jolie</button>
+          <button type="button" class="btn btn-out btn-sm" onclick="vetoGarderOriginale()">Garder l'originale</button>
+        </div>
+        <div style="font-size:10.5px;color:var(--textm);margin-top:6px">Produit mal découpé (sachet transparent, flacon tenu à la main, photo sombre) ? Garde l'originale.</div>`;
+      cmp.style.display='block';
+    }
+    _vJInfo('✨ Compare et choisis.');
+  }catch(e){
+    _vJInfo('⚠️ '+((e&&e.message)||e)+' — la photo d\'origine est gardée.');
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent='✨ Rendre la photo jolie'; }
+  }
+}
+async function vetoGarderJolie(){
+  if(!_vJolieBlob){ _vPhotoCmpFermer(); return; }
+  const blob=_vJolieBlob;
+  _vJInfo('⏳ Enregistrement de la jolie photo…');
+  try{
+    const u=await _vEnvoyerJolie(blob);
+    // L'originale : la première photo NON détourée, gardée une seule fois.
+    const o=document.getElementById('vcat_photo_orig');
+    const avant=((document.getElementById('vcat_photo')||{}).value||'').trim();
+    if(o && !o.value && avant && !_vPhotoEstJolie(avant)) o.value=avant;
+    _vPhotoCmpFermer();
+    vetoPhotoSet(u);
+    _vJInfo('✅ Jolie photo prête — n\'oublie pas « Enregistrer ».');
+  }catch(e){
+    _vJInfo('⚠️ Envoi impossible ('+((e&&e.message)||e)+').');
+  }
+}
+function vetoGarderOriginale(){ _vPhotoCmpFermer(); _vJInfo('Photo d\'origine gardée.'); }
+function vetoRemettreOriginale(){
+  const o=((document.getElementById('vcat_photo_orig')||{}).value||'').trim(); if(!o) return;
+  _vPhotoCmpFermer();
+  vetoPhotoSet(o);
+  _vJInfo('↩️ Photo d\'origine remise — « Enregistrer » pour valider.');
+}
+
+// Le lot : toutes les photos du catalogue pas encore détourées, une par une.
+function vetoPhotosADetourer(catalogue){
+  return (catalogue||[]).filter(p=>p.actif!==false && p.photo_url && !_vPhotoEstJolie(p.photo_url));
+}
+async function vetoToutesPhotosJolies(btn){
+  const L=vetoPhotosADetourer(GP_VETO_CATALOGUE);
+  if(!L.length){ notify('Toutes les photos sont déjà jolies ✓','gold'); return; }
+  if(!confirm(`Détourer ${L.length} photo(s) ?\n\nLe fond est retiré, le produit posé sur un carré blanc. L'originale est gardée : tu pourras la remettre à la fin, photo par photo. Les fiches déjà sur MIGNA suivent toutes seules.`)) return;
+  const token=await _vToken();
+  if(!token){ notify('Session expirée — reconnecte-toi.','r'); return; }
+  const label=btn?btn.textContent:'';
+  if(btn) btn.disabled=true;
+  const faits=[], rates=[];
+  try{
+    for(let i=0;i<L.length;i++){
+      const p=L[i];
+      if(btn) btn.textContent=`✨ ${i+1} / ${L.length}…`;
+      try{
+        const src=await fetch(p.photo_url,{cache:'no-store'});
+        if(!src.ok) throw new Error('photo illisible ('+src.status+')');
+        const u=await _vEnvoyerJolie(await _vDetourerBlob(await src.blob(), token));
+        const orig=p.photo_originale_url||p.photo_url;
+        const{error}=await SB.from('gp_produits_veto').update({photo_url:u, photo_originale_url:orig}).eq('id',p.id).eq('admin_id',GP_ADMIN_ID);
+        if(error) throw new Error(error.message);
+        faits.push({id:p.id, nom:p.nom, avant:orig, apres:u});
+        p.photo_url=u; p.photo_originale_url=orig;
+        if(p.migna_produit_id) await vetoSyncMignaDispo(p.id);   // la nouvelle photo part sur MIGNA
+      }catch(e){
+        rates.push({nom:p.nom, raison:(e&&e.message)||String(e)});
+        if(/quota/i.test(String(e&&e.message))) break;   // inutile d'insister ce mois-ci
+      }
+    }
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent=label; }
+  }
+  notify(`✨ ${faits.length} photo(s) rendues jolies`+(rates.length?` · ${rates.length} en échec`:'')+' — vérifie-les', rates.length?'r':'gold');
+  _vControlePhotos(faits, rates);
+  await renderVeto();
+}
+
+// L'écran de contrôle : avant / après, et ↩️ pour chaque découpage raté.
+function _vControlePhotos(faits, rates){
+  let m=document.getElementById('modal-veto-pj');
+  if(!m){
+    m=document.createElement('div'); m.id='modal-veto-pj';
+    m.style.cssText='display:none;position:fixed;inset:0;z-index:1002;background:rgba(0,0,0,.78);align-items:center;justify-content:center;padding:16px';
+    m.onclick=e=>{ if(e.target===m) m.style.display='none'; };
+    m.innerHTML=`<div style="background:var(--card2);border:1px solid var(--border);border-radius:14px;padding:20px;max-width:900px;width:100%;max-height:90vh;overflow-y:auto">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><b>✨ Vérifie les photos</b>
+      <button onclick="document.getElementById('modal-veto-pj').style.display='none'" style="background:none;border:none;color:var(--textm);font-size:20px;cursor:pointer">✕</button></div>
+      <div id="veto-pj-corps"></div></div>`;
+    document.body.appendChild(m);
+  }
+  const img=u=>`<img src="${_vEsc(u)}" alt="" loading="lazy" style="width:100%;aspect-ratio:1/1;object-fit:contain;background:#fff;border:1px solid var(--border);border-radius:9px">`;
+  document.getElementById('veto-pj-corps').innerHTML=
+    `<div style="font-size:12px;color:var(--textm);margin-bottom:10px">Un découpage raté (sachet transparent, main, photo sombre) ? Clique <b>↩️ Remettre l'originale</b> sous la photo.</div>`
+    +(faits.length?`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px">${faits.map(f=>`
+      <div id="veto-pj-${_vEsc(f.id)}" style="border:1px solid var(--border);border-radius:12px;padding:8px">
+        <div style="font-size:12px;font-weight:700;margin-bottom:6px;min-height:30px">${_vEsc(f.nom)}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:10.5px;color:var(--textm);text-align:center">
+          <div>${img(f.avant)}Avant</div><div>${img(f.apres)}Après ✨</div></div>
+        <button class="btn btn-out btn-sm" style="width:100%;margin-top:7px;justify-content:center" onclick="vetoRemettreOriginaleProduit('${_vEsc(f.id)}',this)">↩️ Remettre l'originale</button>
+      </div>`).join('')}</div>`:'')
+    +(rates.length?`<div style="margin-top:12px;font-size:12px;color:var(--red)">⚠️ Non détourées : ${rates.map(r=>_vEsc(r.nom)+' ('+_vEsc(r.raison)+')').join(' · ')}</div>`:'');
+  m.style.display='flex';
+}
+async function vetoRemettreOriginaleProduit(id, btn){
+  const p=GP_VETO_CATALOGUE.find(x=>x.id===id);
+  const orig=p && p.photo_originale_url; if(!orig) return;
+  if(btn){ btn.disabled=true; btn.textContent='⏳'; }
+  const{error}=await SB.from('gp_produits_veto').update({photo_url:orig}).eq('id',id).eq('admin_id',GP_ADMIN_ID);
+  if(error){ notify('Erreur : '+error.message,'r'); if(btn){ btn.disabled=false; btn.textContent='↩️ Remettre l\'originale'; } return; }
+  p.photo_url=orig;
+  if(p.migna_produit_id) vetoSyncMignaDispo(id);
+  if(btn) btn.textContent='✓ Originale remise';
+  const c=document.getElementById('veto-pj-'+id); if(c) c.style.opacity='.55';
 }
 
 function _vBlobToDataUrl(blob){
@@ -804,8 +1029,15 @@ function renderVetoCompleter(){
   const el=document.getElementById('veto-completer');
   if(!el) return;
   const vides=GP_VETO_CATALOGUE.filter(p=>!String(p.soigne||'').trim());
-  if(!vides.length || GP_ROLE!=='admin'){ el.innerHTML=''; return; }
-  el.innerHTML=`<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(232,197,71,.10);border:1px solid rgba(232,197,71,.4);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
+  const aDetourer=vetoPhotosADetourer(GP_VETO_CATALOGUE);
+  if(GP_ROLE!=='admin'){ el.innerHTML=''; return; }
+  // ✨ Les photos déjà prises avant le 01/12 : détourées d'un coup, comme ZONEO.
+  const photos = aDetourer.length ? `<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(46,158,91,.08);border:1px solid rgba(46,158,91,.35);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
+    <span style="flex:1;min-width:150px">📷 <b>${aDetourer.length} photo${aDetourer.length>1?'s':''}</b> pas encore sur fond blanc.</span>
+    <button class="btn btn-g btn-sm" onclick="vetoToutesPhotosJolies(this)">✨ Toutes les photos jolies</button>
+  </div>` : '';
+  if(!vides.length){ el.innerHTML=photos; return; }
+  el.innerHTML=photos+`<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(232,197,71,.10);border:1px solid rgba(232,197,71,.4);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
     <span style="flex:1;min-width:150px">🩺 <b>${vides.length} produit${vides.length>1?'s':''}</b> sans indication — on ne sait pas ce qu'${vides.length>1?'ils soignent':'il soigne'}.</span>
     <button class="btn btn-g btn-sm" id="veto-completer-btn" onclick="vetoCompleterCatalogue(this)">✨ Compléter le catalogue</button>
   </div>`;

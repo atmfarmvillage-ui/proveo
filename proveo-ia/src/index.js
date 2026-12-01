@@ -8,6 +8,7 @@
 
 import { handleRapport } from './rapport.js';
 import { routeCameras } from './cameras.js';
+import { handleDetourer } from './photo.js';   // ✨ photo jolie (détourage), comme ZONEO
 import { routeMigna } from './migna.js';      // pont boutique veto -> marche MIGNA + cerveau KEPELA loue   // pointage proposé par les caméras MIGNA (Lot D5)
 
 // Niveaux → moteur + modèle
@@ -122,6 +123,7 @@ export default {
     // Pont MIGNA + cerveau KEPELA : ces routes portent leur PROPRE controle du
     // jeton, elles doivent passer AVANT le garde generique ci-dessous.
     if (url.pathname.startsWith('/migna/') || url.pathname.startsWith('/ia/')) return routeMigna(request, env, url, { json });
+    if (url.pathname === '/photo/detourer') return handleDetourer(request, env, { json, cors: CORS });
 
     if (request.method !== 'POST') return json({ error: 'POST uniquement' }, 405);
 
