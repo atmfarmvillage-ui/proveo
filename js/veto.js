@@ -220,6 +220,104 @@ async function renderVeto(){
   const mic=document.getElementById('vbz-mic');
   if(mic) mic.style.display = (window.SpeechRecognition||window.webkitSpeechRecognition) ? '' : 'none';
   renderVetoDemandes();
+  // MIGNA SUIT TOUT SEUL (DG 01/12, Lot 2) : ce qui n'est pas à jour sur le
+  // marché l'est, en arrière-plan. Admin seulement : la vitrine MIGNA est
+  // rattachée à l'e-mail du PROPRIÉTAIRE, jamais à celui d'une secrétaire.
+  if(GP_ROLE==='admin') vetoMignaRattraper(AGG);
+}
+
+// ══════════════════════════════════════════════════
+// 🛍️ MIGNA AUTOMATIQUE — comme le « Plan A » de ZONEO
+// Chaque produit du catalogue part sur le marché MIGNA sans qu'on appuie sur
+// 🛍️ : à chaque affichage de la page, on publie ce qui ne l'a jamais été et on
+// remet à jour ce dont la disponibilité a changé (migna_en_stock ≠ stock réel,
+// p. ex. une synchro ratée après une vente). Rien ne change sur la règle :
+// les médicaments restent « retrait en boutique seulement » (décidé par le
+// pont), le stock exact n'est jamais publié, seulement disponible / épuisé.
+// Pas publié : un produit SANS PRIX (le pont le refuse, on le dit dans le
+// bandeau) et un produit marqué « Ne pas mettre sur MIGNA ».
+// ══════════════════════════════════════════════════
+let _vMignaEnCours=new Set(), _vMignaEchecs=new Set(), _vMignaRattrapage=false;
+function _vPrixMigna(p){ return Number(p.migna_prix)>0 ? Number(p.migna_prix) : (Number(p.prix_vente)||0); }
+
+// Pure et testée : quels produits mettre à jour sur MIGNA, au plus `max`.
+function vetoMignaAFaire(catalogue, agg, echecs, enCours, max){
+  return (catalogue||[]).filter(p=>{
+    if(p.actif===false || p.migna_exclu || !_vPrixMigna(p)) return false;
+    if(echecs && echecs.has(p.id)) return false;
+    if(enCours && enCours.has(p.id)) return false;
+    if(!p.migna_publie_le) return true;                                  // jamais publié
+    const dispo=Number(((agg||{})[p.id]||{}).qte||0)>0;
+    return p.migna_en_stock!=null && p.migna_en_stock!==dispo;           // disponibilité changée
+  }).slice(0, max||40);
+}
+
+// Le moteur : publie UN produit et retient le lien. Sans notification — c'est
+// l'appelant qui parle (une fois pour tout le lot, ou pour le bouton 🛍️).
+async function _vMignaPublier(id, dispo){
+  if(_vMignaEnCours.has(id)) return {enCours:true};
+  _vMignaEnCours.add(id);   // deux POST simultanés créaient deux fiches chez ZONEO
+  try{
+    const token=await _vToken();
+    if(!token) return {error:'session expirée'};
+    const{data:{session}}=await SB.auth.getSession();
+    const r=await fetch(_vIaBase()+'/migna/publier',{
+      method:'POST',
+      headers:{'content-type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({produit_id:id, owner_email:(session&&session.user&&session.user.email)||null, en_stock:!!dispo})
+    });
+    const out=await r.json().catch(()=>({}));
+    if(!r.ok||!out.ok) return {error:out.error||('erreur '+r.status)};
+    const maj={ migna_produit_id:out.produit_id, migna_boutique_slug:out.boutique_slug||null,
+      migna_publie_le:new Date().toISOString(), migna_en_stock:!!dispo };
+    let{error}=await SB.from('gp_produits_veto').update(maj).eq('id',id).eq('admin_id',GP_ADMIN_ID);
+    // Colonne pas encore en base : le lien est quand même retenu.
+    if(error && /migna_en_stock/.test(error.message||'')){
+      delete maj.migna_en_stock;
+      ({error}=await SB.from('gp_produits_veto').update(maj).eq('id',id).eq('admin_id',GP_ADMIN_ID));
+    }
+    if(error) return {error:'publié, mais lien non retenu ('+error.message+')', out};
+    const p=GP_VETO_CATALOGUE.find(x=>x.id===id); if(p) Object.assign(p, maj);
+    return {ok:true, out};
+  }catch(e){ return {error:(e&&e.message)||String(e)}; }
+  finally{ _vMignaEnCours.delete(id); }
+}
+
+async function vetoMignaRattraper(agg){
+  if(_vMignaRattrapage) return;
+  const aFaire=vetoMignaAFaire(GP_VETO_CATALOGUE, agg, _vMignaEchecs, _vMignaEnCours, 40);
+  if(!aFaire.length) return;
+  _vMignaRattrapage=true;
+  let ok=0, ko=0, dernier='';
+  try{
+    for(const p of aFaire){
+      const res=await _vMignaPublier(p.id, Number(((agg||{})[p.id]||{}).qte||0)>0);
+      if(res.ok) ok++;
+      else if(!res.enCours){ ko++; _vMignaEchecs.add(p.id); dernier=res.error||''; }   // pas de boucle sur un échec
+      await new Promise(r=>setTimeout(r,350));
+    }
+  }finally{ _vMignaRattrapage=false; }
+  // On dit les deux chiffres : un rattrapage muet laisse croire que tout est passé.
+  if(ok) notify('🛍️ '+ok+' produit(s) mis à jour sur MIGNA'+(ko?' · '+ko+' en échec ('+dernier+')':''), ko?'r':'gold');
+  else if(ko) notify('⚠️ MIGNA : '+ko+' produit(s) non publiés ('+dernier+')','r');
+  if(ok){ try{ renderVetoCatalogue(agg); }catch(_){} }
+}
+
+// « Ne pas mettre sur MIGNA » coché sur un produit déjà publié : on le RETIRE
+// du marché, et on oublie le lien pour que rien ne le republie en douce
+// (vetoSyncMignaDispo republie tout produit qui a un migna_produit_id).
+async function _vMignaRetirer(id){
+  try{
+    const token=await _vToken(); if(!token) return 'session expirée';
+    const r=await fetch(_vIaBase()+'/migna/depublier',{
+      method:'POST', headers:{'content-type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({produit_id:id})
+    });
+    const out=await r.json().catch(()=>({}));
+    if(!r.ok||out.ok===false) return out.error||('erreur '+r.status);
+    const{error}=await SB.from('gp_produits_veto').update({migna_produit_id:null, migna_publie_le:null, migna_boutique_slug:null}).eq('id',id).eq('admin_id',GP_ADMIN_ID);
+    return error ? ('retiré, mais lien non effacé ('+error.message+')') : '';
+  }catch(e){ return (e&&e.message)||String(e); }
 }
 
 function remplirSelectsVeto(PDVS){
@@ -332,6 +430,7 @@ function vetoOuvrirProduit(id){
   set('vcat_desc', p?(p.description||''):'');
   set('vcat_soigne', p?(p.soigne||''):'');
   set('vcat_migna_prix', p?(p.migna_prix||''):'');
+  const exc=document.getElementById('vcat_migna_exclu'); if(exc) exc.checked=!!(p&&p.migna_exclu);
   set('vcat_photo_orig', p?(p.photo_originale_url||''):'');
   _vPhotoCmpFermer();
   vetoPhotoSet(p?(p.photo_url||''):'');
@@ -378,9 +477,12 @@ async function saveProduitVeto(){
     // L'originale n'a de sens que si la photo affichée est autre chose.
     photo_originale_url:(g('vcat_photo_orig').trim() && g('vcat_photo_orig').trim()!==g('vcat_photo').trim()) ? g('vcat_photo_orig').trim() : null,
     migna_prix:+g('vcat_migna_prix')||null,
+    migna_exclu:!!((document.getElementById('vcat_migna_exclu')||{}).checked),
     actif:true,
   };
   const id=g('vcat_id');
+  const avantExclu=id ? GP_VETO_CATALOGUE.find(x=>x.id===id) : null;
+  const aRetirer=!!(rec.migna_exclu && avantExclu && avantExclu.migna_produit_id);
   const ecrire=async r=> id
     ? SB.from('gp_produits_veto').update(r).eq('id',id).eq('admin_id',GP_ADMIN_ID)
     : SB.from('gp_produits_veto').insert(r);
@@ -393,14 +495,27 @@ async function saveProduitVeto(){
     ({error}=await ecrire(rec));
     if(!error) avertOrig=' (photo d\'origine non gardée : colonne photo_originale_url absente en base)';
   }
+  // Même chose pour la case MIGNA : sans la colonne, la case n'est pas retenue
+  // et on le DIT — sinon le produit partirait sur MIGNA malgré la case cochée.
+  if(error && /migna_exclu/.test(error.message||'')){
+    const voulait=rec.migna_exclu;
+    delete rec.migna_exclu;
+    ({error}=await ecrire(rec));
+    if(!error && voulait) avertOrig+=' ⚠️ « Ne pas mettre sur MIGNA » NON retenu (colonne migna_exclu absente en base)';
+  }
   if(error){ if(err)err.textContent='Erreur : '+error.message; return; }
+  // Retirer AVANT de ré-afficher : sinon le rattrapage le republierait.
+  if(aRetirer && 'migna_exclu' in rec){
+    const raison=await _vMignaRetirer(id);
+    avertOrig += raison ? ' ⚠️ La fiche est TOUJOURS sur MIGNA ('+raison+')' : ' — retiré de MIGNA';
+  }
   vetoFermerProduit();
   await renderVeto();
   if(id){
-    notify(`Produit "${nom}" modifié ✓`+avertOrig, avertOrig?'r':'gold');
+    notify(`Produit "${nom}" modifié ✓`+avertOrig, /⚠️|absente/.test(avertOrig)?'r':'gold');
     // Déjà sur MIGNA : la fiche suit (photo, nom, prix…).
     const p=GP_VETO_CATALOGUE.find(x=>x.id===id);
-    if(p && p.migna_produit_id) vetoSyncMignaDispo(id);
+    if(p && p.migna_produit_id && !p.migna_exclu) vetoSyncMignaDispo(id);
     return;
   }
   // Un produit qui vient d'être créé n'a pas de stock, et c'est la question que
@@ -414,9 +529,9 @@ async function saveProduitVeto(){
     onVetoProduitChange();
     const q=document.getElementById('vtk_qte');
     if(q){ q.scrollIntoView({behavior:'smooth',block:'center'}); setTimeout(()=>q.focus(),350); }
-    notify(`Produit "${nom}" ajouté ✓ — saisis maintenant la quantité reçue.`,'gold');
+    notify(`Produit "${nom}" ajouté ✓ — saisis maintenant la quantité reçue.`+avertOrig, avertOrig?'r':'gold');
   } else {
-    notify(`Produit "${nom}" ajouté ✓`,'gold');
+    notify(`Produit "${nom}" ajouté ✓`+avertOrig, avertOrig?'r':'gold');
   }
 }
 
@@ -1036,8 +1151,14 @@ function renderVetoCompleter(){
     <span style="flex:1;min-width:150px">📷 <b>${aDetourer.length} photo${aDetourer.length>1?'s':''}</b> pas encore sur fond blanc.</span>
     <button class="btn btn-g btn-sm" onclick="vetoToutesPhotosJolies(this)">✨ Toutes les photos jolies</button>
   </div>` : '';
-  if(!vides.length){ el.innerHTML=photos; return; }
-  el.innerHTML=photos+`<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(232,197,71,.10);border:1px solid rgba(232,197,71,.4);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
+  // Un produit sans prix ne part pas sur MIGNA (le pont le refuse) : on le DIT
+  // au lieu de laisser croire que « tout part tout seul ».
+  const sansPrix=GP_VETO_CATALOGUE.filter(p=>p.actif!==false && !p.migna_exclu && !_vPrixMigna(p));
+  const prixMsg = sansPrix.length ? `<div style="background:rgba(214,69,69,.07);border:1px solid rgba(214,69,69,.3);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
+    🛍️ <b>${sansPrix.length} produit${sansPrix.length>1?'s':''} sans prix de vente</b> — pas sur MIGNA tant qu'il n'y a pas de prix : ${sansPrix.slice(0,6).map(p=>_vEsc(p.nom)).join(', ')}${sansPrix.length>6?'…':''}
+  </div>` : '';
+  if(!vides.length){ el.innerHTML=photos+prixMsg; return; }
+  el.innerHTML=photos+prixMsg+`<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(232,197,71,.10);border:1px solid rgba(232,197,71,.4);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
     <span style="flex:1;min-width:150px">🩺 <b>${vides.length} produit${vides.length>1?'s':''}</b> sans indication — on ne sait pas ce qu'${vides.length>1?'ils soignent':'il soigne'}.</span>
     <button class="btn btn-g btn-sm" id="veto-completer-btn" onclick="vetoCompleterCatalogue(this)">✨ Compléter le catalogue</button>
   </div>`;
@@ -1328,30 +1449,17 @@ async function vetoPublierSurMigna(id, btn){
   const p=GP_VETO_CATALOGUE.find(x=>x.id===id); if(!p) return;
   const A=vetoAgregerLots(GP_VETO_LOTS);
   const dispo=Number((A[p.id]||{}).qte||0)>0;
-  if(!p.prix_vente){ notify('Donne d\'abord un prix de vente à « '+p.nom+' » : on ne publie pas un produit sans prix.','r'); return; }
+  if(!_vPrixMigna(p)){ notify('Donne d\'abord un prix de vente à « '+p.nom+' » : on ne publie pas un produit sans prix.','r'); return; }
+  if(p.migna_exclu){ notify('« '+p.nom+' » est marqué « Ne pas mettre sur MIGNA » — décoche la case dans sa fiche d\'abord.','r'); return; }
   const label=btn?btn.textContent:'';
   if(btn){ btn.disabled=true; btn.textContent='⏳'; }
   try{
-    const token=await _vToken();
-    if(!token){ notify('Session expirée — reconnecte-toi.','r'); return; }
-    const{data:{session}}=await SB.auth.getSession();
-    const r=await fetch(_vIaBase()+'/migna/publier',{
-      method:'POST',
-      headers:{'content-type':'application/json',Authorization:'Bearer '+token},
-      body:JSON.stringify({
-        produit_id:id,
-        owner_email:(session&&session.user&&session.user.email)||null,
-        en_stock:dispo
-      })
-    });
-    const out=await r.json().catch(()=>({}));
-    if(!r.ok||!out.ok){ notify('Publication impossible : '+_vEsc(out.error||('erreur '+r.status)),'r'); return; }
-    const{error}=await SB.from('gp_produits_veto').update({
-      migna_produit_id:out.produit_id,
-      migna_boutique_slug:out.boutique_slug||null,
-      migna_publie_le:new Date().toISOString()
-    }).eq('id',id).eq('admin_id',GP_ADMIN_ID);
-    if(error){ notify('Publié sur MIGNA, mais le lien n\'a pas pu être retenu : '+error.message,'r'); }
+    // Le même moteur que le rattrapage automatique (anti-doublon, migna_en_stock).
+    const res=await _vMignaPublier(id, dispo);
+    if(res.enCours){ notify('Publication déjà en cours pour ce produit…','gold'); return; }
+    const out=res.out||{};
+    if(!res.ok && !res.out){ notify('Publication impossible : '+_vEsc(res.error||'erreur'),'r'); return; }
+    if(!res.ok){ notify('Publié sur MIGNA, mais '+_vEsc(res.error),'r'); }
     else if(!dispo){
       // DIRE QU'IL SERA INVISIBLE. MIGNA ne montre que les produits disponibles :
       // annoncer « publié ✓ » puis ouvrir une vitrine où il n'est pas, c'est
@@ -1382,9 +1490,9 @@ async function vetoSyncMignaDispo(produitId){
   if(!produitId || !GP_ADMIN_ID) return;
   try{
     const{data:p}=await SB.from('gp_produits_veto')
-      .select('id,nom,migna_produit_id')
+      .select('*')   // '*' : marche avant comme après l'ajout de migna_exclu
       .eq('id',produitId).eq('admin_id',GP_ADMIN_ID).maybeSingle();
-    if(!p || !p.migna_produit_id) return;     // jamais publié : rien à rafraîchir
+    if(!p || !p.migna_produit_id || p.migna_exclu) return;     // jamais publié, ou exclu : rien à rafraîchir
     const{data:lots}=await SB.from('gp_stock_veto').select('qte')
       .eq('admin_id',GP_ADMIN_ID).eq('produit_id',produitId);
     const qte=(lots||[]).reduce((a,l)=>a+Number(l.qte||0),0);
@@ -1400,6 +1508,9 @@ async function vetoSyncMignaDispo(produitId){
       })
     });
     if(!r.ok){ const o=await r.json().catch(()=>({})); throw new Error(o.error||('erreur '+r.status)); }
+    // Ce qu'on vient de dire à MIGNA : le rattrapage compare à ça. Sans colonne
+    // (SQL pas joué), l'écriture échoue sans conséquence — la synchro est faite.
+    await SB.from('gp_produits_veto').update({migna_en_stock:qte>0}).eq('id',produitId).eq('admin_id',GP_ADMIN_ID);
   }catch(e){
     // Pas de silence : une vitrine qui ment est exactement ce qu'on répare ici.
     if(typeof notify==='function'){
