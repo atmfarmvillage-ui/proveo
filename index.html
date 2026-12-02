@@ -3253,6 +3253,12 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
   <div class="page-title">Configuration</div>
   <div class="page-sub">Personnalisez votre provenderie</div>
 
+  <!-- IMPRIMANTE DE CET APPAREIL (bt_print.js) : réglage local, par téléphone/PC -->
+  <div class="card" style="margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+    <div style="flex:1;min-width:200px"><b>🖨️ Imprimante de cet appareil</b><div style="font-size:11px;color:var(--textm)">Bluetooth (B410) ou impression normale, rouleau 58 ou 80 mm. Réglé appareil par appareil.</div></div>
+    <button class="btn btn-out" onclick="btOuvrirReglage()">⚙️ Régler</button>
+  </div>
+
   <!-- PRESTATIONS / SERVICES (décorticage, mouture, torréfaction, livraison…) -->
   <div class="card" style="margin-bottom:14px">
     <div class="card-title"><div class="ct-left"><span>🛠 Prestations / Services</span></div>
@@ -3979,7 +3985,8 @@ try{
 <script src="js/lisibilite.js?v=1.0.0"></script>
   <script src="js/catalogue.js?v=1.7.0"></script>
   <script src="js/devis.js?v=1.4.0"></script>
-  <script src="js/print.js?v=2.31.0"></script>
+  <script src="js/print.js?v=2.32.0"></script>
+  <script src="js/bt_print.js?v=1.0.0"></script>
 <script src="js/dashboard.js?v=2.27.0"></script>
 <script src="js/stock.js?v=2.33.0"></script>
 <script src="js/matieres.js?v=2.35.0"></script>
@@ -3987,7 +3994,7 @@ try{
 <script src="js/notes_mp.js?v=1.0.0"></script>
 <script src="js/mp_orphelines.js?v=2.26.1"></script>
 <script src="js/production.js?v=2.44.0"></script>
-<script src="js/ventes.js?v=2.46.0"></script>
+<script src="js/ventes.js?v=2.47.0"></script>
 <script src="js/idempotence.js?v=1.1.0"></script>
 <script src="js/produits_ferme.js?v=1.0.0"></script>
 <script src="js/emballages.js?v=1.4.0"></script>
