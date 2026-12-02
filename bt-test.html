@@ -61,7 +61,7 @@
   <div class="carte">
     <div class="etape">3. Imprimer un reçu dessiné (chronométré)</div>
     <label style="display:flex;align-items:center;gap:8px;font-size:15px;margin-bottom:10px">Décalage gauche :
-      <input id="decalage" type="number" min="0" max="30" step="1" value="4" style="width:70px;font-size:16px;padding:6px;border:1px solid var(--bord);border-radius:8px"> mm</label>
+      <input id="decalage" type="number" min="0" max="30" step="1" value="10" style="width:70px;font-size:16px;padding:6px;border:1px solid var(--bord);border-radius:8px"> mm</label>
     <button id="b-recu" disabled>🧾 Imprimer le reçu dessiné</button>
     <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--muted);margin-top:8px"><input id="inverser" type="checkbox"> Inverser les couleurs (seulement si le reçu sort tout noir)</label>
   </div>
@@ -141,14 +141,16 @@ $('b-chercher').onclick = async () => {
 // décale le contenu de « Décalage gauche ». 203 dpi = 8 points par mm.
 // Test n° 2 : la B410 CENTRE l'image déclarée par SIZE (SIZE 104 a coupé PLUS).
 // Test n° 3 : on déclare la largeur du PAPIER (80 mm), règle sur toute la largeur.
-const PT_MM = 8, TETE_MM = 80, PAPIER_UTILE_MM = 72;
+// Test n° 3 : la règle n'est lisible que de ~8 à ~66 mm (fenêtre ~58 mm).
+// Test n° 4 : reçu de 54 mm de large (432 points) posé à 10 mm.
+const PT_MM = 8, TETE_MM = 80, PAPIER_UTILE_MM = 54;
 
 function decalageMm(){
   const v = parseInt($('decalage').value, 10);
-  return isFinite(v) && v >= 0 && v <= 30 ? v : 4;
+  return isFinite(v) && v >= 0 && v <= 30 ? v : 10;
 }
-try{ const m = localStorage.getItem('bt_decalage_mm3'); if(m) $('decalage').value = m; }catch(_){}
-$('decalage').onchange = () => { try{ localStorage.setItem('bt_decalage_mm3', String(decalageMm())); }catch(_){} };
+try{ const m = localStorage.getItem('bt_decalage_mm4'); if(m) $('decalage').value = m; }catch(_){}
+$('decalage').onchange = () => { try{ localStorage.setItem('bt_decalage_mm4', String(decalageMm())); }catch(_){} };
 
 // Texte en Windows-1252 (accents) : pour é è à ç ° etc., l'octet = le code du
 // caractère (plage Latin-1). Ce qui sort de cette plage devient « ? ».
@@ -184,15 +186,15 @@ function regleTSC(){
 // Un reçu de démonstration DESSINÉ (canvas) puis converti en points noirs
 // (TSPL BITMAP, mode 0). Largeur utile 72 mm = 576 points.
 function recuCanvas(){
-  const W = PAPIER_UTILE_MM * PT_MM, H = 640;
+  const W = PAPIER_UTILE_MM * PT_MM, LW = 576, k = W / LW, H = 640;
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#000';
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#000'; g.scale(k, k);
   const F = 'system-ui, Roboto, Arial, sans-serif';
   let y = 0;
-  const centre = (t, taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + F; g.textAlign = 'center'; y += taille + 8; g.fillText(t, W/2, y); };
-  const ligne = (a, b, taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + F; y += taille + 10; g.textAlign = 'left'; g.fillText(a, 4, y); g.textAlign = 'right'; g.fillText(b, W - 4, y); };
-  const trait = () => { y += 12; g.fillRect(0, y, W, 3); y += 4; };
+  const centre = (t, taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + F; g.textAlign = 'center'; y += taille + 8; g.fillText(t, LW/2, y); };
+  const ligne = (a, b, taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + F; y += taille + 10; g.textAlign = 'left'; g.fillText(a, 4, y); g.textAlign = 'right'; g.fillText(b, LW - 4, y); };
+  const trait = () => { y += 12; g.fillRect(0, y, LW, 3); y += 4; };
   centre('PROVENDA', 46, true);
   centre('Pharmacie vétérinaire & provenderie', 22, false);
   centre(new Date().toLocaleString('fr-FR'), 22, false);
@@ -206,7 +208,7 @@ function recuCanvas(){
   trait();
   centre('Reçu n° 12 — merci, à bientôt !', 24, false);
   y += 24;
-  const h = Math.min(H, Math.ceil(y / 8) * 8);
+  const h = Math.min(H, Math.ceil(y * k / 8) * 8);
   return { g, W, h };
 }
 
@@ -269,7 +271,7 @@ async function imprimer(bouton, fabriquer, libelle){
 }
 
 $('b-imprimer').onclick = () => imprimer($('b-imprimer'), () => ({ octets: regleTSC() }), 'Règle + accents');
-$('b-recu').onclick = () => imprimer($('b-recu'), () => { const r = recuTSC($('inverser').checked); return { octets: r.octets, info: '576 × ' + r.h + ' points' }; }, 'Reçu dessiné');
+$('b-recu').onclick = () => imprimer($('b-recu'), () => { const r = recuTSC($('inverser').checked); return { octets: r.octets, info: (PAPIER_UTILE_MM * PT_MM) + ' × ' + r.h + ' points' }; }, 'Reçu dessiné');
 
 $('b-copier').onclick = async () => {
   const txt = J.join('\n');
