@@ -114,11 +114,40 @@ async function btEnvoyer(car, octets){
 
 // ── Contenu du reçu (pur : testable sans téléphone) ─────────────────────
 // Reprend imprimerRecuThermique (print.js) : mêmes montants, même ordre.
-function btRecuModele(vente, cfg){
+
+// Produit véto (compté à l'unité, pas au kg) ? D'après le catalogue véto chargé.
+function btEstVeto(nom){
+  if(!nom || typeof GP_VETO_CATALOGUE === 'undefined' || !Array.isArray(GP_VETO_CATALOGUE)) return false;
+  const k = String(nom).trim().toLowerCase();
+  return GP_VETO_CATALOGUE.some(p => String(p.nom || '').trim().toLowerCase() === k);
+}
+
+// Contenu du QR de la carte de fidélité (même format que qr_clients.js :
+// provenda:c:<admin>:<client>:<token>). null si client anonyme ou sans carte.
+function btPayloadCarte(client){
+  if(!client || !client.id || !client.qr_token) return null;
+  if(typeof clientAnonyme === 'function' ? clientAnonyme(client.nom) : /^inconnu\b/i.test(String(client.nom || '').trim())) return null;
+  if(typeof composerPayloadQR === 'function') return composerPayloadQR(client);
+  return (typeof GP_ADMIN_ID !== 'undefined' && GP_ADMIN_ID) ? 'provenda:c:' + GP_ADMIN_ID + ':' + client.id + ':' + client.qr_token : null;
+}
+
+// Ventes à un seul article (ex. 60f8fbd2, 02/12) : l'article est DANS la vente
+// (formule_nom, qte_vendue, prix_unitaire), sans ligne de détail. On le reprend.
+function btLignesVente(vente){
+  if(vente.lignes && vente.lignes.length) return vente.lignes;
+  if(!vente.formule_nom) return [];
+  const remise = Number(vente.remise_montant || 0);
+  return [{ formule_nom: vente.formule_nom, quantite: Number(vente.qte_vendue || 0),
+            prix_unitaire: Number(vente.prix_unitaire || 0),
+            montant_ligne: Number(vente.montant_total || 0) + remise,
+            type_produit: vente.type_produit || null }];
+}
+
+function btRecuModele(vente, cfg, client){
   cfg = cfg || {};
   const F = n => (typeof fmt === 'function' ? fmt(n) : String(Math.round(Number(n) || 0)));
   const prov = cfg.nom_provenderie || 'PROVENDERIE SADARI';
-  const lignes = vente.lignes || [];
+  const lignes = btLignesVente(vente);
   const remise = Number(vente.remise_montant || 0);
   const sousTotal = lignes.length ? lignes.reduce((s, l) => s + Number(l.montant_ligne || 0), 0)
                                   : (Number(vente.montant_total || 0) + remise);
@@ -143,11 +172,17 @@ function btRecuModele(vente, cfg){
   if(vente.point_vente) ops.push({ k: 'ligne', a: 'Point de vente', b: vente.point_vente, taille: 24 });
   ops.push({ k: 'trait' });
   lignes.forEach(l => {
-    const sansKg = ['veto', 'service', 'prestation'].includes(l.type_produit);
+    const sansKg = ['veto', 'service', 'prestation'].includes(l.type_produit) || btEstVeto(l.formule_nom);
     const q = Number(l.quantite || 0);
-    ops.push({ k: 'texte', t: l.formule_nom || '—', taille: 26, gras: true });
-    ops.push({ k: 'ligne', a: (Number.isInteger(q) ? q : q.toFixed(1)) + (sansKg ? '' : ' kg') + ' × ' + F(l.prix_unitaire || 0) + ' F',
-               b: F(l.montant_ligne || 0) + ' F', taille: 24 });
+    // COMPACT (DG 02/12 : « imagine 30 articles ») : 1 seule ligne quand on
+    // vend UNE unité ; 2 lignes seulement si la quantité doit se lire.
+    if(q === 1 && sansKg){
+      ops.push({ k: 'ligne', a: l.formule_nom || '—', b: F(l.montant_ligne || 0) + ' F', taille: 24 });
+    } else {
+      ops.push({ k: 'texte', t: l.formule_nom || '—', taille: 24, gras: true, serre: true });
+      ops.push({ k: 'ligne', a: '   ' + (Number.isInteger(q) ? q : q.toFixed(1)) + (sansKg ? '' : ' kg') + ' × ' + F(l.prix_unitaire || 0) + ' F',
+                 b: F(l.montant_ligne || 0) + ' F', taille: 22, serre: true });
+    }
   });
   if(lignes.length) ops.push({ k: 'trait' });
   if(remise > 0){
@@ -162,22 +197,24 @@ function btRecuModele(vente, cfg){
   ops.push({ k: 'trait' });
   ops.push({ k: 'statut', t: statut });
   ops.push({ k: 'centre', t: 'Merci pour votre confiance, à bientôt !', taille: 22 });
-  const qr = prov + '\nRecu ' + ref + '\nDate ' + (vente.date || '') + '\nTotal ' + F(total) + ' F\n' + (cfg.telephone || '');
-  ops.push({ k: 'qr', data: qr });
+  // QR = la CARTE DE FIDÉLITÉ du client (même contenu que sa carte : la caisse
+  // le scanne pour cumuler les points). Pas de client nommé → pas de QR.
+  const qr = btPayloadCarte(client);
+  if(qr) ops.push({ k: 'qr', data: qr });
   ops.push({ k: 'centre', t: new Date().toLocaleString('fr-FR'), taille: 20 });
   return { ops, total, paye, reste, statut, ref };
 }
 
 // ── Dessin + conversion en commandes TSC ────────────────────────────────
+// QR fabriqué SUR LE TÉLÉPHONE (QRious, déjà chargé pour les cartes) : pas
+// besoin de réseau. Noir pur pour le papier thermique.
 function _btChargerQR(data){
-  return new Promise(res => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    const fin = setTimeout(() => res(null), 3500);
-    img.onload = () => { clearTimeout(fin); res(img); };
-    img.onerror = () => { clearTimeout(fin); res(null); };
-    img.src = 'https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=0&data=' + encodeURIComponent(data);
-  });
+  try{
+    if(typeof QRious === 'undefined') return Promise.resolve(null);
+    const c = document.createElement('canvas');
+    new QRious({ element: c, value: data, size: 240, level: 'M', padding: 0, background: '#FFFFFF', foreground: '#000000' });
+    return Promise.resolve(c);
+  }catch(_){ return Promise.resolve(null); }
 }
 
 // Coupe un texte trop long en plusieurs lignes (largeur en points logiques).
@@ -193,29 +230,43 @@ function _btCouper(g, txt, largeur){
   return out;
 }
 
+// Le reçu est dessiné DEUX fois : la 1re (sur une toile minuscule) mesure sa
+// hauteur, la 2e dessine sur une toile de la hauteur EXACTE. Plus de plafond :
+// 30, 60 ou 100 articles passent sans que le bas (total, QR) soit coupé.
 async function btDessinerRecu(modele){
   const fmtP = BT_FORMATS[btLargeurPapier()];
-  const W = fmtP.largeurMm * BT_PT_MM, LW = 576, k = W / LW, HMAX = 4000;
+  const W = fmtP.largeurMm * BT_PT_MM, LW = 576, k = W / LW;
   const qrOp = modele.ops.find(o => o.k === 'qr');
   const qrImg = qrOp ? await _btChargerQR(qrOp.data) : null;
-  const cv = document.createElement('canvas'); cv.width = W; cv.height = HMAX;
+  const mesure = document.createElement('canvas'); mesure.width = W; mesure.height = 8;
+  const gm = mesure.getContext('2d'); gm.scale(k, k);
+  const yFin = _btMiseEnPage(gm, modele, qrImg, LW) + 40;          // + marge avant la coupe
+  const h = Math.ceil(yFin * k / 8) * 8;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = h;
   const g = cv.getContext('2d');
-  g.fillStyle = '#fff'; g.fillRect(0, 0, W, HMAX); g.fillStyle = '#000';
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, h); g.fillStyle = '#000';
   g.scale(k, k);
+  _btMiseEnPage(g, modele, qrImg, LW);
+  return { g, W, h };
+}
+
+// Dessine le reçu sur `g` (coordonnées logiques, largeur LW). Renvoie le bas.
+function _btMiseEnPage(g, modele, qrImg, LW){
   const POL = 'system-ui, Roboto, Arial, sans-serif';
   const police = (taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + POL; };
+  g.fillStyle = '#000';
   let y = 0;
   modele.ops.forEach(o => {
     if(o.k === 'centre' || o.k === 'texte'){
       police(o.taille, o.gras);
       g.textAlign = o.k === 'centre' ? 'center' : 'left';
-      _btCouper(g, o.t, LW - 8).forEach(l => { y += o.taille + 8; g.fillText(l, o.k === 'centre' ? LW / 2 : 4, y); });
+      _btCouper(g, o.t, LW - 8).forEach(l => { y += o.taille + (o.serre ? 6 : 8); g.fillText(l, o.k === 'centre' ? LW / 2 : 4, y); });
     } else if(o.k === 'ligne'){
       police(o.taille, o.gras);
       const lb = g.measureText(o.b).width;
       const gauche = _btCouper(g, o.a, LW - lb - 24);
       gauche.forEach((l, i) => {
-        y += o.taille + 10;
+        y += o.taille + (o.serre ? 6 : 10);
         g.textAlign = 'left'; g.fillText(l, 4, y);
         if(i === 0){ g.textAlign = 'right'; g.fillText(o.b, LW - 4, y); }
       });
@@ -228,13 +279,13 @@ async function btDessinerRecu(modele){
       g.fillStyle = '#fff'; g.fillText(o.t, LW / 2, y + 38); g.fillStyle = '#000';
       y += 58;
     } else if(o.k === 'qr' && qrImg){
-      y += 14; g.drawImage(qrImg, (LW - 200) / 2, y, 200, 200); y += 200;
-      police(18); g.textAlign = 'center'; y += 24; g.fillText('Scannez pour conserver ce reçu', LW / 2, y);
+      police(24, true); g.textAlign = 'center'; y += 34; g.fillText('Votre carte de fidélité', LW / 2, y);
+      y += 10; g.drawImage(qrImg, (LW - 220) / 2, y, 220, 220); y += 220;
+      police(20); y += 28; g.fillText('Présentez ce QR à la caisse', LW / 2, y);
+      y += 26; g.fillText('pour cumuler vos points', LW / 2, y);
     }
   });
-  y += 40;                                         // marge avant la coupe
-  const h = Math.min(HMAX, Math.ceil(y * k / 8) * 8);
-  return { g, W, h };
+  return y;
 }
 
 function _btOctets(txt){
@@ -244,25 +295,40 @@ function _btOctets(txt){
 }
 
 // Image → commandes TSC. BITMAP mode 0 : bit 1 = blanc, bit 0 = noir.
-function btCommandesImage(px, W, h, decalageMm){
+// `trancheMm` (facultatif) : découpe en étiquettes successives de cette hauteur
+// sur papier continu (GAP 0) → l'imprimante démarre dès la 1re tranche et la
+// longueur n'a plus de limite. Sans : un seul bloc (validé au test n° 4).
+const BT_TRANCHE_MM = 80;
+// Par défaut : UN bloc (seul mode vérifié sur papier). Les tranches s'activent
+// quand le test « 30 articles » aura montré qu'elles se recollent sans trou.
+function btModeTranches(){ return btLire('prov_imp_tranches', '0') === '1'; }
+function btCommandesImage(px, W, h, decalageMm, trancheMm){
   const lb = W / 8, data = new Uint8Array(lb * h);
   for(let yy = 0; yy < h; yy++) for(let xx = 0; xx < W; xx++){
     const i = (yy * W + xx) * 4;
     const noir = (px[i] * 0.3 + px[i + 1] * 0.59 + px[i + 2] * 0.11) < 150;
     if(!noir) data[yy * lb + (xx >> 3)] |= (0x80 >> (xx & 7));
   }
-  const hMm = Math.ceil(h / BT_PT_MM) + 2;
-  const tete = _btOctets(['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
-    'BITMAP ' + (decalageMm * BT_PT_MM) + ',0,' + lb + ',' + h + ',0,'].join('\r\n'));
-  const pied = _btOctets('\r\nPRINT 1,1\r\n');
-  const out = new Uint8Array(tete.length + data.length + pied.length);
-  out.set(tete, 0); out.set(data, tete.length); out.set(pied, tete.length + data.length);
+  const pas = trancheMm ? trancheMm * BT_PT_MM : h;      // hauteur d'une tranche, en points (multiple de 8)
+  const morceaux = [];
+  for(let y0 = 0; y0 < h; y0 += pas){
+    const hb = Math.min(pas, h - y0);                     // h est un multiple de 8 → hb aussi
+    const hMm = trancheMm ? hb / BT_PT_MM : Math.ceil(hb / BT_PT_MM) + 2;
+    morceaux.push(_btOctets(['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
+      'BITMAP ' + (decalageMm * BT_PT_MM) + ',0,' + lb + ',' + hb + ',0,'].join('\r\n')));
+    morceaux.push(data.subarray(y0 * lb, (y0 + hb) * lb));
+    morceaux.push(_btOctets('\r\nPRINT 1,1\r\n'));
+  }
+  let n = 0; morceaux.forEach(m => n += m.length);
+  const out = new Uint8Array(n); let o = 0;
+  morceaux.forEach(m => { out.set(m, o); o += m.length; });
   return out;
 }
 
 // ── Point d'entrée : imprimer un reçu. Renvoie true SEULEMENT si envoyé. ─
 // `connexion` : la promesse de btPreparer() lancée au clic (sinon on la lance).
-async function btImprimerRecu(vente, connexion){
+async function btImprimerRecu(vente, connexion, opts){
+  opts = opts || {};
   let car;
   try{
     car = await (connexion || btPreparer());
@@ -272,10 +338,22 @@ async function btImprimerRecu(vente, connexion){
   }
   try{
     notify('🖨️ Impression en cours…', 'gold');
-    const modele = btRecuModele(vente, (typeof GP_CONFIG !== 'undefined' && GP_CONFIG) || {});
+    // Le client de la vente : sa carte de fidélité va sur le reçu (token créé
+    // s'il n'en a pas encore, comme quand on génère sa carte).
+    let client = null;
+    if(vente.client_id && typeof GP_CLIENTS !== 'undefined' && Array.isArray(GP_CLIENTS)){
+      client = GP_CLIENTS.find(c => c.id === vente.client_id) || null;
+      const anonyme = typeof clientAnonyme === 'function' ? clientAnonyme(client && client.nom) : false;
+      if(client && !client.qr_token && !anonyme && typeof assurerQRToken === 'function'){
+        try{ await assurerQRToken(client); }catch(_){}
+      }
+    }
+    const modele = btRecuModele(vente, (typeof GP_CONFIG !== 'undefined' && GP_CONFIG) || {}, client);
     const { g, W, h } = await btDessinerRecu(modele);
     const px = g.getImageData(0, 0, W, h).data;
-    const octets = btCommandesImage(px, W, h, BT_FORMATS[btLargeurPapier()].decalageMm);
+    const tranches = opts.tranches != null ? opts.tranches : btModeTranches();
+    const octets = btCommandesImage(px, W, h, BT_FORMATS[btLargeurPapier()].decalageMm, tranches ? BT_TRANCHE_MM : 0);
+    if(opts.mesure) opts.mesure.octets = octets.length, opts.mesure.hauteurMm = h / BT_PT_MM;
     if(!_btDevice.gatt.connected) car = await _btBrancher(_btDevice);
     await btEnvoyer(car, octets);
     notify('✓ Reçu imprimé', '');

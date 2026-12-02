@@ -595,7 +595,8 @@ function imprimerRecuThermique(vente, connexionBt){
   if(typeof btActif==='function' && btActif()) return btImprimerRecu(vente, connexionBt);
   const cfg=GP_CONFIG||{};
   const prov=cfg.nom_provenderie||'PROVENDERIE SADARI';
-  const lignes=vente.lignes||[];
+  // Vente à un seul article sans ligne de détail : l'article est dans la vente.
+  const lignes=(typeof btLignesVente==='function') ? btLignesVente(vente) : (vente.lignes||[]);
   const remiseRecu=Number(vente.remise_montant||0);
   const sousTotalRecu=lignes.length?lignes.reduce((s,l)=>s+Number(l.montant_ligne||0),0):(Number(vente.montant_total||0)+remiseRecu);
   const total=Math.max(0,sousTotalRecu-remiseRecu);
@@ -616,8 +617,14 @@ function imprimerRecuThermique(vente, connexionBt){
 
   const estPaye = reste <= 0 && paye > 0;
   const ref = vente.ref || vente.id?.slice(0,8) || '—';
-  const qrData = encodeURIComponent(`${prov}\nRecu ${ref}\nDate ${vente.date}\nTotal ${fmt(total)} F\n${cfg.telephone||''}`);
-  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=110x110&margin=2&data=${qrData}`;
+  // QR = la CARTE DE FIDÉLITÉ du client (comme le reçu Bluetooth, bt_print.js).
+  // Client anonyme ou sans carte → pas de QR.
+  let qrUrl = '';
+  try{
+    const cli = (vente.client_id && typeof GP_CLIENTS!=='undefined' && Array.isArray(GP_CLIENTS)) ? GP_CLIENTS.find(c=>c.id===vente.client_id) : null;
+    const payload = typeof btPayloadCarte==='function' ? btPayloadCarte(cli) : null;
+    if(payload && typeof QRious!=='undefined') qrUrl = new QRious({ value: payload, size: 220, level: 'M', padding: 0, foreground: '#000000', background: '#FFFFFF' }).toDataURL();
+  }catch(_){ qrUrl=''; }
 
   const css=`
     @page{size:80mm auto;margin:2mm 3mm}
@@ -685,10 +692,11 @@ ${reste>0?`<div class="row bold"><span>Reste dû</span><span>${fmt(reste)} F</sp
 <div class="statut">${statut}</div>
 <div class="line"></div>
 <div class="merci">${merci}</div>
-<div class="qr-box">
+${qrUrl?`<div class="qr-box">
+  <div style="font-size:10px;font-weight:bold">Votre carte de fidélité</div>
   <img src="${qrUrl}" alt="QR">
-  <div class="qr-cap">Scannez pour conserver ce reçu</div>
-</div>
+  <div class="qr-cap">Présentez ce QR à la caisse pour cumuler vos points</div>
+</div>`:''}
 <div class="center" style="font-size:9px;margin-top:4px">${new Date().toLocaleString('fr-FR')}</div>
 </body></html>`;
 

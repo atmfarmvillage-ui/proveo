@@ -67,12 +67,20 @@
   </div>
 
   <div class="carte">
+    <div class="etape">4. Reçu de 30 articles (le vrai reçu PROVENDA)</div>
+    <button id="b-30-bloc">🧾 30 articles — en un bloc</button>
+    <button id="b-30-tr" class="sec" style="margin-top:8px">🧾 30 articles — en tranches</button>
+    <div style="font-size:13.5px;color:var(--muted);margin-top:8px">Imprime les <b>deux</b>. Regarde si celui « en tranches » a des <b>raccords ou des blancs</b> tous les 8 cm. Le temps de chacun s'affiche en haut.</div>
+  </div>
+
+  <div class="carte">
     <div class="etape">Rapport à envoyer</div>
     <button id="b-copier" class="sec">📋 Copier le rapport</button>
     <pre id="journal">—</pre>
   </div>
 </main>
 
+<script src="/js/bt_print.js?v=1.2.0"></script>
 <script>
 // Services BLE courants des imprimantes thermiques chinoises. Chrome n'ouvre
 // QUE les services déclarés ici : une liste large augmente les chances.
@@ -272,6 +280,41 @@ async function imprimer(bouton, fabriquer, libelle){
 
 $('b-imprimer').onclick = () => imprimer($('b-imprimer'), () => ({ octets: regleTSC() }), 'Règle + accents');
 $('b-recu').onclick = () => imprimer($('b-recu'), () => { const r = recuTSC($('inverser').checked); return { octets: r.octets, info: (PAPIER_UTILE_MM * PT_MM) + ' × ' + r.h + ' points' }; }, 'Reçu dessiné');
+
+// ── Test n° 5 : 30 articles avec le VRAI module PROVENDA (js/bt_print.js) ──
+function notify(m){ log('  [PROVENDA] ' + m); }
+function fmt(n){ return Math.round(Number(n) || 0).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' '); }
+function vente30(){
+  const noms = ['Delprotect Pour On 1L', 'Vaccin Newcastle 1000 doses', 'Aliment ponte', 'Vitamines AD3E', 'Oxytétracycline 20 %',
+    'Aliment démarrage poulet', 'Anticoccidien', 'Ivermectine 1 %', 'Aliment lapin croissance', 'Seringue 10 ml'];
+  const lignes = [];
+  for(let i = 0; i < 30; i++){
+    const veto = i % 10 !== 2 && i % 10 !== 5 && i % 10 !== 8;
+    const q = veto ? (i % 3 === 0 ? 1 : (i % 4) + 1) : 25 + (i % 3) * 25;
+    const pu = veto ? 1500 + (i % 5) * 500 : 350 + (i % 3) * 20;
+    lignes.push({ formule_nom: noms[i % 10] + (i >= 10 ? ' (' + (Math.floor(i / 10) + 1) + ')' : ''), quantite: q, prix_unitaire: pu, montant_ligne: q * pu, type_produit: veto ? 'veto' : 'formule' });
+  }
+  const total = lignes.reduce((s, l) => s + l.montant_ligne, 0);
+  return { ref: 'TEST-30', date: new Date().toISOString().slice(0, 10), client_nom: 'Essai 30 articles', point_vente: 'Production',
+    montant_total: total, montant_paye: total, lignes };
+}
+async function imprimer30(bouton, tranches){
+  if(typeof btImprimerRecu !== 'function'){ verdict('ko', '❌ Le module PROVENDA ne s\'est pas chargé.'); return; }
+  const cx = btPreparer();                 // AU CLIC : Chrome n'ouvre la liste que pendant le geste
+  cx.catch(() => {});
+  bouton.disabled = true;
+  const mesure = {};
+  log('— 30 articles, ' + (tranches ? 'en tranches de ' + BT_TRANCHE_MM + ' mm' : 'en un bloc') + '…');
+  const t0 = performance.now();
+  try{
+    const ok = await btImprimerRecu(vente30(), cx, { tranches, mesure });
+    const s = ((performance.now() - t0) / 1000).toFixed(1);
+    log((ok ? 'Envoyé ✓' : 'ÉCHEC') + ' en ' + s + ' s · ' + Math.round((mesure.octets || 0) / 1024) + ' Ko · reçu de ' + Math.round(mesure.hauteurMm || 0) + ' mm');
+    if(ok) verdict('ok', '✅ 30 articles ' + (tranches ? 'en tranches' : 'en un bloc') + ' : <b>' + s + ' s</b> (reçu de ' + Math.round((mesure.hauteurMm || 0) / 10) + ' cm).<br>Photo du papier + rapport, s\'il te plaît.');
+  }finally{ bouton.disabled = false; }
+}
+$('b-30-bloc').onclick = () => imprimer30($('b-30-bloc'), false);
+$('b-30-tr').onclick = () => imprimer30($('b-30-tr'), true);
 
 $('b-copier').onclick = async () => {
   const txt = J.join('\n');
