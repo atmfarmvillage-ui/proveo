@@ -24,6 +24,46 @@
 
 let GP_VETO_CATALOGUE = [];
 let GP_VETO_LOTS = [];          // lots visibles du dernier rendu (sert aux modales)
+let GP_VETO_LOTS_VUE = [];      // lots du point de vente AFFICHÉ (tableau, alertes, recherche)
+let GP_VETO_PDVS = [];          // points de vente secondaires (hors Production)
+const VETO_PDV_TOUS = '__tous__';
+
+// ── 📍 Le point de vente affiché (DG 02/12) ──
+// Pure et testée : admin = son choix mémorisé s'il existe encore, sinon
+// Production ; secrétaire = son point de vente, quoi qu'il y ait en mémoire.
+function vetoPdvVue(role, monPDV, PDVS, memo){
+  if(role!=='admin') return monPDV||'Production';
+  const m = memo!==undefined ? memo : _vPdvMemo();
+  if(m===VETO_PDV_TOUS || m==='Production' || (PDVS||[]).includes(m)) return m;
+  return 'Production';
+}
+function vetoLotsVue(lots, vue){
+  if(vue===VETO_PDV_TOUS) return (lots||[]).slice();
+  return (lots||[]).filter(l=>l.pdv_nom===vue);
+}
+function vetoPdvLibelle(vue){
+  return vue===VETO_PDV_TOUS ? 'tous les points de vente' : (vue==='Production' ? 'Production' : vue);
+}
+// Mémoire du choix, par téléphone. Navigation privée / stockage bloqué : on
+// retombe sur Production, la page marche quand même.
+function _vPdvMemo(){ try{ return localStorage.getItem('veto_pdv_vue')||''; }catch(_){ return ''; } }
+function vetoChoisirPdvVue(v){
+  try{ localStorage.setItem('veto_pdv_vue', v); }catch(_){}
+  renderVeto();
+}
+function renderVetoPdvVue(vue, PDVS){
+  const el=document.getElementById('veto-pdv-vue'); if(!el) return;
+  if(GP_ROLE!=='admin'){
+    el.innerHTML=`<div style="font-size:12px;font-weight:700">📍 Stock de : <span style="color:var(--g6)">${_vEsc(vue)}</span></div>`;
+    return;
+  }
+  const opts=[['Production','🏭 Production (siège)']].concat((PDVS||[]).filter(n=>n!=='Production').map(n=>[n,'📍 '+n])).concat([[VETO_PDV_TOUS,'Σ Tous les points de vente (total)']]);
+  el.innerHTML=`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    <label for="veto-pdv-sel" style="font-size:12px;font-weight:700">📍 Stock de :</label>
+    <select id="veto-pdv-sel" onchange="vetoChoisirPdvVue(this.value)" style="flex:1;min-width:180px;max-width:320px">
+      ${opts.map(([v,l])=>`<option value="${_vEsc(v)}"${v===vue?' selected':''}>${_vEsc(l)}</option>`).join('')}
+    </select></div>`;
+}
 
 // ⚠️ Valeurs ACCENTUÉES conservées telles quelles : elles sont déjà en base.
 // « matériel » est ajouté pour les outils d'élevage (mangeoire, abreuvoir, pince).
@@ -192,11 +232,26 @@ async function renderVeto(){
   const monPDV = GP_POINT_VENTE||'Production';
   const lotsVisibles = (GP_ROLE==='admin') ? L : L.filter(l=>l.pdv_nom===monPDV||l.pdv_nom==='Production');
   GP_VETO_LOTS = lotsVisibles;
+  GP_VETO_PDVS = PDVS;
+
+  // 📍 UN POINT DE VENTE À LA FOIS (DG 02/12 : « les stocks sont mélangés »).
+  // Le tableau additionnait tous les dépôts : 10 L affichés sans savoir où ils
+  // étaient. Admin : il choisit (Production par défaut, ou « Tous ») ;
+  // secrétaire : SON point de vente, sans choix. Les lots de tous les dépôts
+  // accessibles restent dans GP_VETO_LOTS (bloc « Stock par point de vente »,
+  // disponibilité MIGNA, sorties).
+  const vue = vetoPdvVue(GP_ROLE, monPDV, PDVS);
+  const lotsVue = vetoLotsVue(lotsVisibles, vue);
+  GP_VETO_LOTS_VUE = lotsVue;
+  renderVetoPdvVue(vue, PDVS);
+  // La Réception propose d'abord le point de vente qu'on regarde.
+  const rp=document.getElementById('vtk_pdv');
+  if(rp && GP_ROLE==='admin' && vue!==VETO_PDV_TOUS) rp.value=vue;
 
   const todayStr=_vToday();
   const in30=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
 
-  const AGG = vetoAgregerLots(lotsVisibles);
+  const AGG = vetoAgregerLots(lotsVue);
   const parProduitId = {}; GP_VETO_CATALOGUE.forEach(p=>{ parProduitId[p.id]=p; });
 
   // ── KPIs ──
@@ -206,11 +261,11 @@ async function renderVeto(){
   const kpisEl=document.getElementById('veto-kpis');
   if(kpisEl) kpisEl.innerHTML=`
     <div class="econo-box"><div class="econo-val">${GP_VETO_CATALOGUE.length}</div><div class="econo-lbl">Produits au catalogue</div></div>
-    <div class="econo-box"><div class="econo-val" style="color:var(--green)">${fmt(valeur)} F</div><div class="econo-lbl">Valeur du stock</div></div>
+    <div class="econo-box"><div class="econo-val" style="color:var(--green)">${fmt(valeur)} F</div><div class="econo-lbl">Valeur du stock · ${_vEsc(vetoPdvLibelle(vue))}</div></div>
     <div class="econo-box"><div class="econo-val" style="color:${(nbPerime+nbBientot)?'var(--gold)':'var(--green)'}">${nbPerime+nbBientot}</div><div class="econo-lbl">Péremption</div></div>
     <div class="econo-box"><div class="econo-val" style="color:${(nbRupture+nbBas)?'var(--red)':'var(--green)'}">${nbRupture+nbBas}</div><div class="econo-lbl">Rupture / manque / bas</div></div>`;
 
-  renderVetoAlertes(lotsVisibles, todayStr, in30);
+  renderVetoAlertes(lotsVue, todayStr, in30);
   renderVetoCompleter();
   renderVetoCatalogue(AGG);
   renderVetoStockParPDV(lotsVisibles, todayStr, in30);
@@ -223,7 +278,8 @@ async function renderVeto(){
   // MIGNA SUIT TOUT SEUL (DG 01/12, Lot 2) : ce qui n'est pas à jour sur le
   // marché l'est, en arrière-plan. Admin seulement : la vitrine MIGNA est
   // rattachée à l'e-mail du PROPRIÉTAIRE, jamais à celui d'une secrétaire.
-  if(GP_ROLE==='admin') vetoMignaRattraper(AGG);
+  // La disponibilité MIGNA = les lots VENDABLES (non périmés), pas l'agrégat.
+  if(GP_ROLE==='admin') vetoMignaRattraper(vetoDispoMigna(lotsVisibles), AGG);
 }
 
 // ══════════════════════════════════════════════════
@@ -238,6 +294,25 @@ async function renderVeto(){
 // bandeau) et un produit marqué « Ne pas mettre sur MIGNA ».
 // ══════════════════════════════════════════════════
 let _vMignaEnCours=new Set(), _vMignaEchecs=new Set(), _vMignaRattrapage=false;
+
+// CE QUI EST VENDABLE, pas ce qui est sur l'étagère (DG 02/12) : MIGNA
+// annonçait « disponible » un Delprotect périmé depuis février 2025, parce
+// que la disponibilité ne regardait que la quantité. Un lot périmé ne compte
+// plus : même règle que le statut « Périmé » de la page (vetoJoursPeremption
+// < 0, minuit contre minuit — bon jusqu'au soir de sa date). Un lot sans date
+// (une pince) reste vendable. Pure et testée. Forme { id: { qte } } pour
+// remplacer l'agrégat partout où l'on décide de la disponibilité MIGNA.
+function vetoDispoMigna(lots){
+  const map={};
+  (lots||[]).forEach(l=>{
+    const q=Number(l.qte||0);
+    if(q<=0 || !l.produit_id) return;
+    const jp=vetoJoursPeremption(l.date_peremption);
+    if(jp!=null && jp<0) return;
+    (map[l.produit_id]=map[l.produit_id]||{qte:0}).qte+=q;
+  });
+  return map;
+}
 function _vPrixMigna(p){ return Number(p.migna_prix)>0 ? Number(p.migna_prix) : (Number(p.prix_vente)||0); }
 
 // Pure et testée : quels produits mettre à jour sur MIGNA, au plus `max`.
@@ -248,7 +323,10 @@ function vetoMignaAFaire(catalogue, agg, echecs, enCours, max){
     if(enCours && enCours.has(p.id)) return false;
     if(!p.migna_publie_le) return true;                                  // jamais publié
     const dispo=Number(((agg||{})[p.id]||{}).qte||0)>0;
-    return p.migna_en_stock!=null && p.migna_en_stock!==dispo;           // disponibilité changée
+    // migna_en_stock vide = publié avant le 01/12 : on ne sait pas ce que
+    // MIGNA affiche → on le remet d'aplomb une fois (c'est ce qui retire les
+    // périmés déjà en vitrine).
+    return p.migna_en_stock!==dispo;                                     // disponibilité changée ou inconnue
   }).slice(0, max||40);
 }
 
@@ -283,7 +361,8 @@ async function _vMignaPublier(id, dispo){
   finally{ _vMignaEnCours.delete(id); }
 }
 
-async function vetoMignaRattraper(agg){
+// dispo = vetoDispoMigna(lots) ; affichage = l'agrégat habituel (pour le ré-affichage).
+async function vetoMignaRattraper(agg, affichage){
   if(_vMignaRattrapage) return;
   const aFaire=vetoMignaAFaire(GP_VETO_CATALOGUE, agg, _vMignaEchecs, _vMignaEnCours, 40);
   if(!aFaire.length) return;
@@ -300,7 +379,7 @@ async function vetoMignaRattraper(agg){
   // On dit les deux chiffres : un rattrapage muet laisse croire que tout est passé.
   if(ok) notify('🛍️ '+ok+' produit(s) mis à jour sur MIGNA'+(ko?' · '+ko+' en échec ('+dernier+')':''), ko?'r':'gold');
   else if(ko) notify('⚠️ MIGNA : '+ko+' produit(s) non publiés ('+dernier+')','r');
-  if(ok){ try{ renderVetoCatalogue(agg); }catch(_){} }
+  if(ok){ try{ renderVetoCatalogue(affichage||vetoAgregerLots(GP_VETO_LOTS_VUE)); }catch(_){} }
 }
 
 // « Ne pas mettre sur MIGNA » coché sur un produit déjà publié : on le RETIRE
@@ -318,6 +397,297 @@ async function _vMignaRetirer(id){
     const{error}=await SB.from('gp_produits_veto').update({migna_produit_id:null, migna_publie_le:null, migna_boutique_slug:null}).eq('id',id).eq('admin_id',GP_ADMIN_ID);
     return error ? ('retiré, mais lien non effacé ('+error.message+')') : '';
   }catch(e){ return (e&&e.message)||String(e); }
+}
+
+// ══════════════════════════════════════════════════
+// 🔀 DOUBLONS (DG 02/12 : « des produits enregistrés 2 fois — s'il y a déjà
+// un produit, une notification, et ça va être juste un ajout de stock »)
+// ══════════════════════════════════════════════════
+let _vDoublonAccepte='';
+
+// La clé de comparaison : minuscules, sans accents, sans espaces ni ponctuation.
+// « Delprotect Pour On 1L » = « delprotect pour-on 1 l ». Pure et testée.
+function vetoNomCle(nom){
+  return String(nom||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]/g,'');
+}
+function _vLevenshtein(a,b){
+  if(Math.abs(a.length-b.length)>2) return 3;
+  const d=Array.from({length:a.length+1},(_,i)=>[i]);
+  for(let j=1;j<=b.length;j++) d[0][j]=j;
+  for(let i=1;i<=a.length;i++) for(let j=1;j<=b.length;j++)
+    d[i][j]=Math.min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1]+(a[i-1]===b[j-1]?0:1));
+  return d[a.length][b.length];
+}
+// Même produit probable : même clé ; ou l'un COMMENCE par l'autre (« Dexaveto
+// 100ml » / « Dexaveto 100ml - Phosphate de… ») ; ou une faute de frappe
+// (≤ 2 lettres) sur un nom assez long. Les chiffres doivent rester les mêmes :
+// « Vitol 100 ml » et « Vitol 500 ml » sont deux produits.
+function vetoRessemble(a,b){
+  const ka=vetoNomCle(a), kb=vetoNomCle(b);
+  if(!ka || !kb) return false;
+  if(ka===kb) return true;
+  const chiffres=k=>(k.match(/\d+/g)||[]).join('|');
+  const [court,long]=ka.length<=kb.length?[ka,kb]:[kb,ka];
+  // Le début de l'autre, à condition de ne pas couper un nombre : « vitol100 »
+  // n'est pas le début de « vitol1000 ».
+  if(court.length>=8 && long.startsWith(court) && !/\d/.test(long.charAt(court.length) + '') ) return true;
+  if(court.length>=8 && chiffres(ka)===chiffres(kb) && _vLevenshtein(ka,kb)<=2) return true;
+  return false;
+}
+function vetoDoublonsDe(nom, catalogue, saufId){
+  return (catalogue||[]).filter(p=>p.actif!==false && p.id!==saufId && vetoRessemble(nom, p.nom));
+}
+// Toutes les paires du catalogue (pour la fusion), sauf celles écartées.
+function vetoPairesDoublons(catalogue, ecartees){
+  const L=(catalogue||[]).filter(p=>p.actif!==false), out=[];
+  for(let i=0;i<L.length;i++) for(let j=i+1;j<L.length;j++){
+    const cle=[L[i].id,L[j].id].sort().join('|');
+    if(ecartees && ecartees.includes(cle)) continue;
+    if(vetoRessemble(L[i].nom, L[j].nom)) out.push({a:L[i], b:L[j], cle});
+  }
+  return out;
+}
+function _vPairesEcartees(){ try{ return JSON.parse(localStorage.getItem('veto_doublons_ecartes')||'[]'); }catch(_){ return []; } }
+
+// Le stock d'un produit, point de vente par point de vente : « 10 L à Production · 2 à Kati ».
+function _vStockTexte(p){
+  const par={};
+  (GP_VETO_LOTS||[]).filter(l=>l.produit_id===p.id).forEach(l=>{ par[l.pdv_nom]=(par[l.pdv_nom]||0)+Number(l.qte||0); });
+  const e=Object.entries(par).filter(([,q])=>q!==0);
+  return e.length ? e.map(([n,q])=>`${_vQ(q)} ${_vEsc(p.unite||'')} à ${_vEsc(n)}`).join(' · ') : 'pas de stock';
+}
+
+// Le cadre jaune sous le nom. Appelé en quittant le champ, après la lecture
+// de la photo par KEPELA, et à l'enregistrement.
+function vetoVerifierDoublon(){
+  const box=document.getElementById('vcat_doublon'); if(!box) return [];
+  const id=((document.getElementById('vcat_id')||{}).value||'');
+  const nom=((document.getElementById('vcat_nom')||{}).value||'').trim();
+  const L=nom ? vetoDoublonsDe(nom, GP_VETO_CATALOGUE, id||null).slice(0,3) : [];
+  if(!L.length || (!id && _vDoublonAccepte===vetoNomCle(nom))){ box.style.display='none'; box.innerHTML=''; return L; }
+  box.innerHTML=`<div style="background:rgba(232,197,71,.14);border:1.5px solid var(--gold);border-radius:10px;padding:9px 11px;font-size:11.5px;line-height:1.45">
+    <div style="font-weight:700;margin-bottom:6px">⚠️ ${id?'Un autre produit porte un nom proche :':'Ce produit existe peut-être déjà :'}</div>
+    ${L.map(p=>`<div style="display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:4px 0;border-top:1px dashed var(--border)">
+      <div><b>${_vEsc(p.nom)}</b><div style="font-size:10.5px;color:var(--textm)">${_stockOuPrix(p)}</div></div>
+      ${id?'':`<button type="button" class="btn btn-g btn-sm" onclick="vetoDoublonAjouterStock('${p.id}')">➕ Ajouter du stock</button>`}
+    </div>`).join('')}
+    ${id
+      ? `<div style="font-size:10.5px;color:var(--textm);margin-top:5px">Si c'est le même produit, utilise <b>🔀 Doublons</b> au-dessus de la liste pour les fusionner.</div>`
+      : `<button type="button" class="btn btn-out btn-sm" style="margin-top:7px" onclick="vetoDoublonAutre()">Non, c'est un autre produit</button>`}
+  </div>`;
+  box.style.display='block';
+  return L;
+  function _stockOuPrix(p){ return _vStockTexte(p)+(p.prix_vente?` · ${fmt(p.prix_vente)} F`:''); }
+}
+function vetoDoublonAjouterStock(id){
+  vetoFermerProduit();
+  const vue=(document.getElementById('veto-pdv-sel')||{}).value;
+  if(!vetoAllerReception(id, vue)) notify('Ouvre 📥 Réception et choisis le produit existant.','gold');
+  else notify('Produit existant choisi dans la Réception — saisis la quantité reçue ✓','gold');
+}
+function vetoDoublonAutre(){
+  _vDoublonAccepte=vetoNomCle(((document.getElementById('vcat_nom')||{}).value||''));
+  const box=document.getElementById('vcat_doublon'); if(box){ box.style.display='none'; box.innerHTML=''; }
+  const err=document.getElementById('vcat_err'); if(err) err.textContent='';
+}
+
+// ── La fusion des doublons déjà en base (admin) ──
+function vetoOuvrirDoublons(){
+  const P=vetoPairesDoublons(GP_VETO_CATALOGUE, _vPairesEcartees());
+  let m=document.getElementById('modal-veto-dbl');
+  if(!m){
+    m=document.createElement('div'); m.id='modal-veto-dbl';
+    m.style.cssText='display:none;position:fixed;inset:0;z-index:1002;background:rgba(0,0,0,.78);align-items:center;justify-content:center;padding:16px';
+    m.onclick=e=>{ if(e.target===m) m.style.display='none'; };
+    document.body.appendChild(m);
+  }
+  const total=p=>(GP_VETO_LOTS||[]).filter(l=>l.produit_id===p.id).reduce((s,l)=>s+Number(l.qte||0),0);
+  const carte=(x,cle,coche)=>`<label style="flex:1;min-width:200px;display:flex;gap:8px;align-items:flex-start;border:1px solid var(--border);border-radius:10px;padding:8px;cursor:pointer">
+      <input type="radio" name="dbl-${cle}" value="${x.id}" ${coche?'checked':''} style="width:auto;margin-top:3px">
+      ${x.photo_url?`<img src="${_vEsc(x.photo_url)}" alt="" style="width:44px;height:44px;object-fit:contain;background:#fff;border-radius:7px;flex:0 0 44px">`:''}
+      <div style="font-size:11.5px;line-height:1.4"><b>${_vEsc(x.nom)}</b><br>
+        <span style="color:var(--textm)">${_vEsc(x.unite||'')} · ${fmt(x.prix_vente||0)} F · ${_vStockTexte(x)}</span></div></label>`;
+  m.innerHTML=`<div style="background:var(--card2);border:1px solid var(--border);border-radius:14px;padding:20px;max-width:760px;width:100%;max-height:90vh;overflow-y:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b>🔀 Produits en double</b>
+      <button onclick="document.getElementById('modal-veto-dbl').style.display='none'" style="background:none;border:none;color:var(--textm);font-size:20px;cursor:pointer">✕</button></div>
+    <div style="font-size:11.5px;color:var(--textm);margin-bottom:12px;line-height:1.45">Coche celui que tu <b>GARDES</b>. Le stock, les sorties et l'historique des ventes de l'autre passent dessus, puis l'autre est <b>archivé</b> (jamais effacé) et retiré de MIGNA. Une paire à la fois.</div>
+    ${P.length ? P.map(({a,b,cle})=>{
+      const garderA = total(a)>=total(b);
+      return `<div id="dbl-${cle.replace('|','-')}" style="border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:10px">
+        ${a.unite!==b.unite?`<div style="font-size:11px;color:var(--red);font-weight:700;margin-bottom:6px">⚠️ Unités différentes (${_vEsc(a.unite)} / ${_vEsc(b.unite)}) — vérifie que c'est bien le même produit, sinon « Ce ne sont pas les mêmes ».</div>`:''}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">${carte(a,cle,garderA)}${carte(b,cle,!garderA)}</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="btn btn-g btn-sm" onclick="vetoFusionnerPaire('${cle}',this)">🔀 Fusionner</button>
+          <button class="btn btn-out btn-sm" onclick="vetoEcarterPaire('${cle}')">Ce ne sont pas les mêmes</button>
+        </div></div>`;
+    }).join('') : '<div style="color:var(--green);font-size:12px">✅ Aucun doublon repéré.</div>'}
+  </div>`;
+  m.style.display='flex';
+}
+function vetoEcarterPaire(cle){
+  try{ const L=_vPairesEcartees(); if(!L.includes(cle)) L.push(cle); localStorage.setItem('veto_doublons_ecartes', JSON.stringify(L)); }catch(_){}
+  const el=document.getElementById('dbl-'+cle.replace('|','-')); if(el) el.remove();
+  renderVetoCompleter();
+}
+async function vetoFusionnerPaire(cle, btn){
+  const choix=document.querySelector(`input[name="dbl-${cle}"]:checked`);
+  const [x,y]=cle.split('|');
+  const keepId=choix?choix.value:x, dropId=keepId===x?y:x;
+  const res=await vetoFusionner(keepId, dropId, btn);
+  if(res && res.ok){
+    const el=document.getElementById('dbl-'+cle.replace('|','-')); if(el) el.remove();
+  }
+}
+
+// Le moteur de la fusion. Chaque étape vérifie son erreur ; à la première qui
+// échoue on S'ARRÊTE et on dit ce qui est déjà fait — jamais de demi-fusion muette.
+async function vetoFusionner(keepId, dropId, btn){
+  if(GP_ROLE!=='admin'){ notify('La fusion est réservée à l\'administrateur.','r'); return {ok:false}; }
+  const K=GP_VETO_CATALOGUE.find(p=>p.id===keepId), D=GP_VETO_CATALOGUE.find(p=>p.id===dropId);
+  if(!K||!D||K.id===D.id) return {ok:false};
+  const nbLots=(GP_VETO_LOTS||[]).filter(l=>l.produit_id===D.id).length;
+  if(!confirm(`Fusionner « ${D.nom} » DANS « ${K.nom} » ?\n\n• ${nbLots} lot(s) de stock de « ${D.nom} » passent sur « ${K.nom} »\n• ses sorties et lignes de vente aussi\n• « ${D.nom} » est archivé et retiré de MIGNA`
+    +(K.unite!==D.unite?`\n\n⚠️ Unités différentes : ${D.unite} → ${K.unite}. Les quantités ne sont PAS converties.`:''))) return {ok:false};
+  const label=btn?btn.textContent:''; if(btn){ btn.disabled=true; btn.textContent='⏳ Fusion…'; }
+  const fait=[];
+  const stop=(etape,e)=>{ notify(`⚠️ Fusion arrêtée à « ${etape} » (${(e&&e.message)||e}). Déjà fait : ${fait.join(', ')||'rien'}. Rien n'est perdu : relance la fusion.`,'r',15000); return {ok:false, fait}; };
+  try{
+    if(D.migna_produit_id){
+      const raison=await _vMignaRetirer(D.id);
+      if(raison) return stop('retrait de MIGNA', raison);
+      fait.push('retiré de MIGNA');
+    }
+    let r=await SB.from('gp_stock_veto').update({produit_id:K.id, produit_nom:K.nom, unite:K.unite||'unité'}).eq('produit_id',D.id).eq('admin_id',GP_ADMIN_ID);
+    if(r.error) return stop('stock', r.error); fait.push('stock');
+    r=await SB.from('gp_mouvements_veto').update({produit_id:K.id, produit_nom:K.nom}).eq('produit_id',D.id).eq('admin_id',GP_ADMIN_ID);
+    if(r.error) return stop('sorties', r.error); fait.push('sorties');
+    // Les lignes de vente : une annulation future recréditera le BON produit.
+    r=await SB.from('gp_ventes_lignes').update({veto_id:K.id}).eq('veto_id',D.id);
+    if(r.error) return stop('lignes de vente', r.error); fait.push('ventes');
+    // Ce qui manque au produit gardé est repris du doublon (jamais écrasé).
+    const comp={};
+    ['photo_url','photo_originale_url','description','soigne','migna_prix'].forEach(k=>{ if(!K[k] && D[k]) comp[k]=D[k]; });
+    if(!Number(K.prix_vente) && Number(D.prix_vente)) comp.prix_vente=D.prix_vente;
+    if(!Number(K.prix_achat) && Number(D.prix_achat)) comp.prix_achat=D.prix_achat;
+    if(!K.categorie && D.categorie) comp.categorie=D.categorie;
+    if(Object.keys(comp).length){
+      r=await SB.from('gp_produits_veto').update(comp).eq('id',K.id).eq('admin_id',GP_ADMIN_ID);
+      if(r.error) return stop('compléter la fiche gardée', r.error); fait.push('fiche complétée');
+    }
+    r=await SB.from('gp_produits_veto').update({actif:false}).eq('id',D.id).eq('admin_id',GP_ADMIN_ID);
+    if(r.error) return stop('archivage du doublon', r.error); fait.push('doublon archivé');
+  }finally{
+    if(btn){ btn.disabled=false; btn.textContent=label; }
+  }
+  notify(`🔀 « ${D.nom} » fusionné dans « ${K.nom} » ✓`,'gold');
+  await renderVeto();
+  if(K.migna_produit_id) vetoSyncMignaDispo(K.id);
+  return {ok:true, fait};
+}
+
+// ══════════════════════════════════════════════════
+// 📦 LE STOCK DANS « MODIFIER » (DG 02/12 : « il n'y a pas la quantité »)
+// Le stock vit en LOTS (une péremption par arrivage) : on montre ceux du
+// point de vente choisi, et on RÉAJUSTE sur une quantité COMPTÉE, avec un
+// motif obligatoire. Moins → sortie par les lots les plus anciens (FIFO,
+// tracée dans gp_mouvements_veto) ; plus → un lot « Réajustement », SANS
+// dépense (rien n'a été acheté). Un nouvel achat passe par 📥 Réception.
+// ══════════════════════════════════════════════════
+let _vStockPdv=null;
+function renderVcatStock(p){
+  const el=document.getElementById('vcat_stock'); if(!el) return;
+  if(!p){ el.style.display='none'; el.innerHTML=''; return; }
+  const monPDV=GP_POINT_VENTE||'Production';
+  const vue=(document.getElementById('veto-pdv-sel')||{}).value;
+  const pdv=_vStockPdv || (GP_ROLE!=='admin' ? monPDV : (vue && vue!==VETO_PDV_TOUS ? vue : 'Production'));
+  _vStockPdv=pdv;
+  const lots=(GP_VETO_LOTS||[]).filter(l=>l.produit_id===p.id && l.pdv_nom===pdv);
+  const qte=lots.reduce((s,l)=>s+Number(l.qte||0),0);
+  const lotsTxt=lots.filter(l=>Number(l.qte||0)!==0).map(l=>{
+    const jp=vetoJoursPeremption(l.date_peremption);
+    const col=jp!=null&&jp<0?'var(--red)':(jp!=null&&jp<=30?'var(--gold)':'var(--textm)');
+    return `<span style="color:${col};margin-right:8px">${jp!=null&&jp<0?'⛔':''}${_vQ(l.qte)} → ${l.date_peremption||'sans date'}</span>`;
+  }).join('') || '<span style="color:var(--textm)">aucun lot</span>';
+  const pdvs=['Production'].concat((GP_VETO_PDVS||[]).filter(n=>n!=='Production'));
+  el.innerHTML=`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+      <b style="font-size:12.5px">📦 Stock à</b>
+      ${GP_ROLE==='admin'
+        ? `<select id="vcs_pdv" onchange="_vStockPdv=this.value;renderVcatStock(GP_VETO_CATALOGUE.find(x=>x.id==='${p.id}'))" style="width:auto;flex:0 1 200px">${pdvs.map(n=>`<option value="${_vEsc(n)}"${n===pdv?' selected':''}>${_vEsc(n)}</option>`).join('')}</select>`
+        : `<b style="font-size:12.5px">${_vEsc(pdv)}</b>`}
+      <span style="margin-left:auto;font-size:15px;font-weight:800">${_vQ(qte)} <span style="font-size:10px;color:var(--textm)">${_vEsc(p.unite||'')}</span></span>
+    </div>
+    <div style="font-size:10.5px;margin-bottom:8px">${lotsTxt}</div>
+    <div class="fg2">
+      <div class="fr"><label>Quantité comptée</label><input type="number" id="vcs_compte" min="0" step="any" placeholder="${_vQ(qte)}"></div>
+      <div class="fr"><label>Motif *</label><select id="vcs_motif"><option value="">— motif —</option>${VETO_MOTIFS.map(m=>`<option value="${m.v}">${m.l}</option>`).join('')}</select></div>
+    </div>
+    <div class="fg2">
+      <div class="fr"><label>Péremption (si on en ajoute)</label><input type="date" id="vcs_perem"></div>
+      <div class="fr"><label>Note</label><input type="text" id="vcs_note" placeholder="Ex : comptage du 02/12"></div>
+    </div>
+    <div class="a-err" id="vcs_err"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" class="btn btn-g btn-sm" onclick="vetoReajuster('${p.id}',this)">⚖️ Réajuster</button>
+      <button type="button" class="btn btn-out btn-sm" onclick="vetoFermerProduit();vetoAllerReception('${p.id}',_vStockPdv)">➕ Nouvel arrivage (achat)</button>
+    </div>`;
+  el.style.display='block';
+}
+
+// Pure et testée : ce qu'un comptage implique.
+function vetoPlanReajustement(stockNote, compte){
+  const d=Math.round((Number(compte)-Number(stockNote))*1000)/1000;
+  return d<0 ? {sens:'sortie', qte:-d} : d>0 ? {sens:'entree', qte:d} : {sens:'rien', qte:0};
+}
+
+async function vetoReajuster(produitId, btn){
+  const err=document.getElementById('vcs_err'); if(err) err.textContent='';
+  const p=GP_VETO_CATALOGUE.find(x=>x.id===produitId); if(!p) return;
+  const pdv=_vStockPdv;
+  const brut=((document.getElementById('vcs_compte')||{}).value||'').trim();
+  const motif=((document.getElementById('vcs_motif')||{}).value||'');
+  const note=((document.getElementById('vcs_note')||{}).value||'').trim();
+  const perem=((document.getElementById('vcs_perem')||{}).value||'')||null;
+  const champ=(id,on)=>{ const e=document.getElementById(id); if(e) e.style.borderColor=on?'var(--red)':''; };
+  champ('vcs_compte', brut===''); champ('vcs_motif', !motif);
+  if(brut===''||Number(brut)<0){ if(err) err.textContent='Indique la quantité COMPTÉE sur l\'étagère (0 si plus rien).'; return; }
+  if(!motif){ if(err) err.textContent='Choisis le motif : pourquoi le stock noté était faux.'; return; }
+  if(GP_ROLE!=='admin' && pdv!==(GP_POINT_VENTE||'Production')){ if(err) err.textContent='Tu ne peux réajuster que ton point de vente.'; return; }
+  // Le stock noté est RELU en base : une vente faite entre-temps dans un autre
+  // onglet ne doit pas fausser l'écart.
+  const{data:lots,error:eL}=await SB.from('gp_stock_veto').select('qte').eq('admin_id',GP_ADMIN_ID).eq('pdv_nom',pdv).eq('produit_id',produitId);
+  if(eL){ if(err) err.textContent='Stock illisible ('+eL.message+') — réessaie.'; return; }
+  const note0=(lots||[]).reduce((s,l)=>s+Number(l.qte||0),0);
+  const plan=vetoPlanReajustement(note0, Number(brut));
+  const lbl=(VETO_MOTIFS.find(m=>m.v===motif)||{}).l||motif;
+  if(plan.sens==='rien'){ if(err){ err.style.color='var(--green)'; err.textContent='✓ Le stock noté ('+_vQ(note0)+') est déjà juste.'; setTimeout(()=>{err.style.color='';},4000);} return; }
+  if(!confirm(`${p.nom} à ${pdv}\n\nStock noté : ${_vQ(note0)} ${p.unite||''}\nCompté : ${_vQ(Number(brut))} ${p.unite||''}\n\n→ ${plan.sens==='sortie'?_vQ(plan.qte)+' sortent':_vQ(plan.qte)+' sont ajoutés (sans dépense)'} — motif : ${lbl}`)) return;
+  const label=btn?btn.textContent:''; if(btn){ btn.disabled=true; btn.textContent='⏳'; }
+  const trace=`Comptage : ${_vQ(note0)} → ${_vQ(Number(brut))}`+(note?' — '+note:'');
+  try{
+    if(plan.sens==='sortie'){
+      await deduireStockVeto(pdv, produitId, plan.qte);
+      const{error:eMv}=await SB.from('gp_mouvements_veto').insert({
+        admin_id:GP_ADMIN_ID, pdv_nom:pdv, produit_id:produitId, produit_nom:p.nom,
+        type:'sortie', motif, quantite:plan.qte, unite:p.unite||'unité',
+        prix_unitaire:p.prix_vente||0, note:trace, date:_vToday(), saisi_par:GP_USER&&GP_USER.id
+      });
+      if(eMv) notify('⚠️ Stock réajusté, mais le motif n\'a pas été enregistré : '+eMv.message,'r');
+    } else {
+      // Un lot de réajustement : PAS de dépense, rien n'a été acheté.
+      const{error:eIn}=await SB.from('gp_stock_veto').insert({
+        admin_id:GP_ADMIN_ID, pdv_nom:pdv, produit_id:produitId, produit_nom:p.nom,
+        qte:plan.qte, unite:p.unite||'unité', prix_achat:p.prix_achat||0,
+        date_peremption:perem, fournisseur:('Réajustement — '+lbl+' · '+trace).slice(0,200),
+        saisi_par:GP_USER&&GP_USER.id
+      });
+      if(eIn){ if(err) err.textContent='Erreur : '+eIn.message; return; }
+      vetoSyncMignaDispo(produitId);
+    }
+  }catch(e){ if(err) err.textContent='Erreur : '+((e&&e.message)||e); return; }
+  finally{ if(btn){ btn.disabled=false; btn.textContent=label; } }
+  notify(`⚖️ ${p.nom} à ${pdv} : ${_vQ(note0)} → ${_vQ(Number(brut))} ${p.unite||''} (${lbl}) ✓`,'gold');
+  await renderVeto();
+  renderVcatStock(GP_VETO_CATALOGUE.find(x=>x.id===produitId));
 }
 
 function remplirSelectsVeto(PDVS){
@@ -437,6 +807,12 @@ function vetoOuvrirProduit(id){
   const info=document.getElementById('vcat_photo_info');
   if(info) info.textContent='Prise de vue ou galerie — l\'image est réduite avant l\'envoi.';
   vetoPrixHint();
+  // Doublons : rien d'accepté d'avance pour cette fiche.
+  _vDoublonAccepte=''; const db=document.getElementById('vcat_doublon'); if(db){ db.style.display='none'; db.innerHTML=''; }
+  const neufInfo=document.getElementById('vcat_info_neuf'); if(neufInfo) neufInfo.style.display = p ? 'none' : '';
+  // 📦 Le stock, en modification seulement (un produit neuf n'en a pas encore).
+  _vStockPdv = null;
+  renderVcatStock(p);
   const m=document.getElementById('modal-veto-produit'); if(m) m.style.display='flex';
 }
 function vetoFermerProduit(){ const m=document.getElementById('modal-veto-produit'); if(m) m.style.display='none'; }
@@ -463,6 +839,15 @@ async function saveProduitVeto(){
   // On ne laisse plus passer un produit non classé : c'est la case qui range le
   // trypanocide avec les vaccins si personne ne la regarde.
   if(!g('vcat_cat')){ if(err)err.textContent='Choisis la famille du produit (Catégorie) — un véto mal rangé se vend pour un autre.'; return; }
+  // DOUBLON (DG 02/12) : un NOUVEAU produit qui ressemble à un produit existant
+  // ne s'enregistre pas tant qu'on n'a pas répondu — « ➕ Ajouter du stock »
+  // (le cas normal) ou « Non, c'est un autre produit ». On prévient, on ne
+  // bloque jamais pour de bon : un autre format est un autre produit.
+  if(!g('vcat_id') && vetoDoublonsDe(nom, GP_VETO_CATALOGUE).length && _vDoublonAccepte!==vetoNomCle(nom)){
+    vetoVerifierDoublon();
+    if(err) err.textContent='Ce produit existe peut-être déjà — réponds dans le cadre jaune sous le nom.';
+    return;
+  }
   const rec={
     admin_id:GP_ADMIN_ID,
     nom,
@@ -483,9 +868,14 @@ async function saveProduitVeto(){
   const id=g('vcat_id');
   const avantExclu=id ? GP_VETO_CATALOGUE.find(x=>x.id===id) : null;
   const aRetirer=!!(rec.migna_exclu && avantExclu && avantExclu.migna_produit_id);
-  const ecrire=async r=> id
-    ? SB.from('gp_produits_veto').update(r).eq('id',id).eq('admin_id',GP_ADMIN_ID)
-    : SB.from('gp_produits_veto').insert(r);
+  let nouvelId=null;
+  const ecrire=async r=>{
+    const res = await (id
+      ? SB.from('gp_produits_veto').update(r).eq('id',id).eq('admin_id',GP_ADMIN_ID)
+      : SB.from('gp_produits_veto').insert(r).select('id'));
+    if(!id && res && Array.isArray(res.data) && res.data[0]) nouvelId=res.data[0].id;
+    return res;
+  };
   let{error}=await ecrire(rec);
   // Colonne pas encore créée en base : on enregistre quand même le produit
   // (seul le retour à l'originale est perdu) et on le DIT.
@@ -522,17 +912,28 @@ async function saveProduitVeto(){
   // tout le monde se pose en fermant la fiche. On y conduit au lieu de
   // l'expliquer : produit pré-sélectionné dans la Réception, curseur sur la
   // quantité. Le point de vente est déjà le bon (verrouillé pour un non-admin).
-  const neuf=GP_VETO_CATALOGUE.find(p=>p.nom===nom);
-  const sel=document.getElementById('vtk_produit');
-  if(neuf && sel){
-    sel.value=neuf.id;
-    onVetoProduitChange();
-    const q=document.getElementById('vtk_qte');
-    if(q){ q.scrollIntoView({behavior:'smooth',block:'center'}); setTimeout(()=>q.focus(),350); }
+  // L'id RENDU par l'insert d'abord : chercher par le nom tombait sur l'ANCIEN
+  // produit quand un doublon venait d'être créé exprès.
+  const neuf=(nouvelId && GP_VETO_CATALOGUE.find(p=>p.id===nouvelId)) || GP_VETO_CATALOGUE.find(p=>p.nom===nom);
+  if(neuf && vetoAllerReception(neuf.id)){
     notify(`Produit "${nom}" ajouté ✓ — saisis maintenant la quantité reçue.`+avertOrig, avertOrig?'r':'gold');
   } else {
     notify(`Produit "${nom}" ajouté ✓`+avertOrig, avertOrig?'r':'gold');
   }
+}
+
+// Conduit à la Réception avec ce produit déjà choisi, curseur sur la quantité.
+function vetoAllerReception(id, pdv){
+  const sel=document.getElementById('vtk_produit');
+  if(!sel) return false;
+  sel.value=id;
+  if(sel.value!==id) return false;
+  onVetoProduitChange();
+  const rp=document.getElementById('vtk_pdv');
+  if(pdv && rp && !rp.disabled && pdv!==VETO_PDV_TOUS) rp.value=pdv;
+  const q=document.getElementById('vtk_qte');
+  if(q){ q.scrollIntoView({behavior:'smooth',block:'center'}); setTimeout(()=>q.focus(),350); }
+  return true;
 }
 
 // ARCHIVER, jamais effacer : le stock et les ventes déjà saisis pointent sur ce
@@ -854,6 +1255,7 @@ async function vetoFicheDepuisPhoto(blob){
     siVide('vcat_nom', f.titre);
     siVide('vcat_desc', f.description);
     siVide('vcat_soigne', f.soigne);
+    vetoVerifierDoublon();   // le nom lu sur la photo existe peut-être déjà
     // On ne remplit que ce qui est VIDE, jamais un choix déjà fait.
     if(f.categorie){ const s=document.getElementById('vcat_cat'); if(s&&!s.value) s.value=f.categorie; }
     if(f.unite){ const u=document.getElementById('vcat_unite'); if(u&&u.value==='unité') u.value=f.unite; }
@@ -1047,6 +1449,9 @@ function vetoOuvrirMouvement(produitId){
     sel.innerHTML = entries.length
       ? entries.map(([n,q])=>`<option value="${_vEsc(n)}">${_vEsc(n)} — ${_vQ(q)} ${_vEsc(p.unite||'')}</option>`).join('')
       : `<option value="">— aucun stock pour ce produit —</option>`;
+    // Le point de vente affiché d'abord, s'il a du stock.
+    const vue=(document.getElementById('veto-pdv-sel')||{}).value || (GP_ROLE!=='admin' ? (GP_POINT_VENTE||'Production') : '');
+    if(vue && parPdv[vue]!=null) sel.value=vue;
   }
   const u=document.getElementById('vmv_unite_label'); if(u) u.textContent=p.unite||'unité';
   const m=document.getElementById('modal-veto-mvt'); if(m) m.style.display='flex';
@@ -1093,7 +1498,7 @@ async function vetoEnregistrerMouvement(){
 function renderVetoCatalogue(AGG){
   const el=document.getElementById('veto-catalogue-liste');
   if(!el) return;
-  const A = AGG || vetoAgregerLots(GP_VETO_LOTS);
+  const A = AGG || vetoAgregerLots(GP_VETO_LOTS_VUE);
   if(!GP_VETO_CATALOGUE.length){
     el.innerHTML='<div style="color:var(--textm);font-size:12px;padding:10px">Aucun produit au catalogue. Clique « ➕ Nouveau produit » pour commencer.</div>';
     return;
@@ -1146,11 +1551,17 @@ function renderVetoCompleter(){
   const vides=GP_VETO_CATALOGUE.filter(p=>!String(p.soigne||'').trim());
   const aDetourer=vetoPhotosADetourer(GP_VETO_CATALOGUE);
   if(GP_ROLE!=='admin'){ el.innerHTML=''; return; }
+  // 🔀 Les doublons déjà en base (DG 02/12), à fusionner une paire à la fois.
+  const nbDbl=vetoPairesDoublons(GP_VETO_CATALOGUE, _vPairesEcartees()).length;
+  const dbl = nbDbl ? `<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(232,197,71,.12);border:1px solid var(--gold);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
+    <span style="flex:1;min-width:150px">🔀 <b>${nbDbl} doublon${nbDbl>1?'s':''} possible${nbDbl>1?'s':''}</b> — des produits enregistrés deux fois.</span>
+    <button class="btn btn-g btn-sm" onclick="vetoOuvrirDoublons()">🔀 Voir et fusionner</button>
+  </div>` : '';
   // ✨ Les photos déjà prises avant le 01/12 : détourées d'un coup, comme ZONEO.
-  const photos = aDetourer.length ? `<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(46,158,91,.08);border:1px solid rgba(46,158,91,.35);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
+  const photos = dbl + (aDetourer.length ? `<div style="display:flex;gap:9px;align-items:center;flex-wrap:wrap;background:rgba(46,158,91,.08);border:1px solid rgba(46,158,91,.35);border-radius:8px;padding:8px 11px;margin-bottom:10px;font-size:11px">
     <span style="flex:1;min-width:150px">📷 <b>${aDetourer.length} photo${aDetourer.length>1?'s':''}</b> pas encore sur fond blanc.</span>
     <button class="btn btn-g btn-sm" onclick="vetoToutesPhotosJolies(this)">✨ Toutes les photos jolies</button>
-  </div>` : '';
+  </div>` : '');
   // Un produit sans prix ne part pas sur MIGNA (le pont le refuse) : on le DIT
   // au lieu de laisser croire que « tout part tout seul ».
   const sansPrix=GP_VETO_CATALOGUE.filter(p=>p.actif!==false && !p.migna_exclu && !_vPrixMigna(p));
@@ -1312,7 +1723,7 @@ async function vetoChercherBesoin(){
 
 function _vBesoinRendre(q,b){
   const res=document.getElementById('vbz-res');
-  const A=vetoAgregerLots(GP_VETO_LOTS);
+  const A=vetoAgregerLots(GP_VETO_LOTS_VUE);   // le stock du point de vente affiché
   const mots=(b.mots_cles||[]).map(_vNorm).filter(Boolean);
   const type=b.type||'';
   const scored=GP_VETO_CATALOGUE.map(p=>{
@@ -1448,7 +1859,8 @@ function vetoOuvrirSurMigna(id){
 async function vetoPublierSurMigna(id, btn){
   const p=GP_VETO_CATALOGUE.find(x=>x.id===id); if(!p) return;
   const A=vetoAgregerLots(GP_VETO_LOTS);
-  const dispo=Number((A[p.id]||{}).qte||0)>0;
+  const dispo=Number((vetoDispoMigna(GP_VETO_LOTS)[p.id]||{}).qte||0)>0;   // lots NON périmés seulement
+  const queDesPerimes=!dispo && Number((A[p.id]||{}).qte||0)>0;
   if(!_vPrixMigna(p)){ notify('Donne d\'abord un prix de vente à « '+p.nom+' » : on ne publie pas un produit sans prix.','r'); return; }
   if(p.migna_exclu){ notify('« '+p.nom+' » est marqué « Ne pas mettre sur MIGNA » — décoche la case dans sa fiche d\'abord.','r'); return; }
   const label=btn?btn.textContent:'';
@@ -1464,7 +1876,9 @@ async function vetoPublierSurMigna(id, btn){
       // DIRE QU'IL SERA INVISIBLE. MIGNA ne montre que les produits disponibles :
       // annoncer « publié ✓ » puis ouvrir une vitrine où il n'est pas, c'est
       // mentir deux fois.
-      notify('Publié sur MIGNA — mais INVISIBLE tant que le stock est à 0. Il apparaîtra tout seul à la première entrée.','r');
+      notify(queDesPerimes
+        ? 'Publié sur MIGNA — mais INVISIBLE : tous ses lots sont PÉRIMÉS. Sors-les (motif « périmé-détruit ») ; il réapparaîtra à la réception d\'un lot valide.'
+        : 'Publié sur MIGNA — mais INVISIBLE tant que le stock est à 0. Il apparaîtra tout seul à la première entrée.','r');
     }
     else notify(out.retrait_seul?'Publié sur MIGNA — retrait en boutique uniquement ✓':'Publié sur le marché MIGNA ✓','gold');
     // On n'ouvre la fiche que si elle est réellement visible.
@@ -1493,9 +1907,10 @@ async function vetoSyncMignaDispo(produitId){
       .select('*')   // '*' : marche avant comme après l'ajout de migna_exclu
       .eq('id',produitId).eq('admin_id',GP_ADMIN_ID).maybeSingle();
     if(!p || !p.migna_produit_id || p.migna_exclu) return;     // jamais publié, ou exclu : rien à rafraîchir
-    const{data:lots}=await SB.from('gp_stock_veto').select('qte')
+    const{data:lots}=await SB.from('gp_stock_veto').select('produit_id,qte,date_peremption')
       .eq('admin_id',GP_ADMIN_ID).eq('produit_id',produitId);
-    const qte=(lots||[]).reduce((a,l)=>a+Number(l.qte||0),0);
+    // Seuls les lots NON périmés rendent le produit disponible sur MIGNA.
+    const qte=Number((vetoDispoMigna(lots)[produitId]||{}).qte||0);
     const token=await _vToken(); if(!token) return;
     const{data:{session}}=await SB.auth.getSession();
     const r=await fetch(_vIaBase()+'/migna/publier',{
