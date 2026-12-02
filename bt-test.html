@@ -55,13 +55,13 @@
   <div class="carte">
     <div class="etape">2. Imprimer la règle + les accents</div>
     <button id="b-imprimer" disabled>📏 Imprimer la règle</button>
-    <div style="font-size:13.5px;color:var(--muted);margin-top:8px">Le haut du ticket porte une règle de <b>0 à 20</b>. Note le <b>premier chiffre entier</b> qu'on voit à gauche.</div>
+    <div style="font-size:13.5px;color:var(--muted);margin-top:8px">Le haut du ticket porte une règle de <b>0 à 80 mm</b>. Note le <b>premier</b> et le <b>dernier</b> chiffre qu'on voit.</div>
   </div>
 
   <div class="carte">
     <div class="etape">3. Imprimer un reçu dessiné (chronométré)</div>
     <label style="display:flex;align-items:center;gap:8px;font-size:15px;margin-bottom:10px">Décalage gauche :
-      <input id="decalage" type="number" min="0" max="30" step="1" value="12" style="width:70px;font-size:16px;padding:6px;border:1px solid var(--bord);border-radius:8px"> mm</label>
+      <input id="decalage" type="number" min="0" max="30" step="1" value="4" style="width:70px;font-size:16px;padding:6px;border:1px solid var(--bord);border-radius:8px"> mm</label>
     <button id="b-recu" disabled>🧾 Imprimer le reçu dessiné</button>
     <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--muted);margin-top:8px"><input id="inverser" type="checkbox"> Inverser les couleurs (seulement si le reçu sort tout noir)</label>
   </div>
@@ -139,14 +139,16 @@ $('b-chercher').onclick = async () => {
 // 4 pouces (~104 mm) ; le rouleau 80 mm est centré dedans : x=0 tombe dans le
 // vide. On imprime donc sur toute la largeur de la tête (SIZE 104 mm) et on
 // décale le contenu de « Décalage gauche ». 203 dpi = 8 points par mm.
-const PT_MM = 8, TETE_MM = 104, PAPIER_UTILE_MM = 72;
+// Test n° 2 : la B410 CENTRE l'image déclarée par SIZE (SIZE 104 a coupé PLUS).
+// Test n° 3 : on déclare la largeur du PAPIER (80 mm), règle sur toute la largeur.
+const PT_MM = 8, TETE_MM = 80, PAPIER_UTILE_MM = 72;
 
 function decalageMm(){
   const v = parseInt($('decalage').value, 10);
-  return isFinite(v) && v >= 0 && v <= 30 ? v : 12;
+  return isFinite(v) && v >= 0 && v <= 30 ? v : 4;
 }
-try{ const m = localStorage.getItem('bt_decalage_mm'); if(m) $('decalage').value = m; }catch(_){}
-$('decalage').onchange = () => { try{ localStorage.setItem('bt_decalage_mm', String(decalageMm())); }catch(_){} };
+try{ const m = localStorage.getItem('bt_decalage_mm3'); if(m) $('decalage').value = m; }catch(_){}
+$('decalage').onchange = () => { try{ localStorage.setItem('bt_decalage_mm3', String(decalageMm())); }catch(_){} };
 
 // Texte en Windows-1252 (accents) : pour é è à ç ° etc., l'octet = le code du
 // caractère (plage Latin-1). Ce qui sort de cette plage devient « ? ».
@@ -166,10 +168,10 @@ function concat(parts){
 // dit où commence vraiment le papier. Puis une ligne d'accents.
 function regleTSC(){
   const L = ['SIZE ' + TETE_MM + ' mm,40 mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CODEPAGE 1252', 'CLS'];
-  for(let mm=0; mm<=20; mm++){
+  for(let mm=0; mm<=80; mm++){
     const x = mm * PT_MM;
-    L.push('BAR ' + x + ',0,2,' + (mm % 5 === 0 ? 44 : 24));
-    if(mm % 2 === 0) L.push('TEXT ' + (x + 1) + ',50,"1",0,1,1,"' + mm + '"');
+    L.push('BAR ' + Math.min(x, 638) + ',0,2,' + (mm % 5 === 0 ? 44 : 22));
+    if(mm % 5 === 0 && mm < 80) L.push('TEXT ' + (x + 3) + ',50,"2",0,1,1,"' + mm + '"');
   }
   const x0 = decalageMm() * PT_MM + 8;
   L.push('TEXT ' + x0 + ',100,"3",0,1,1,"Accents : é è ê à ç ù ô"');
