@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Test imprimante Bluetooth</title>
+<!-- PROVENDA — page de TEST (DG 02/12/2026) : la secrétaire imprimera les reçus
+     depuis son téléphone, en Bluetooth, sur une JPrinter B410 (commandes TSC).
+     Chrome Android ne parle QUE le Bluetooth « basse consommation » (BLE) :
+     cette page dit si la B410 en est capable, AVANT de coder quoi que ce soit
+     dans PROVENDA. Elle n'écrit rien en base, ne demande aucune connexion. -->
+<style>
+  :root{ --vert:#1E7F4F; --vertc:#E8F5EE; --rouge:#B42318; --rougec:#FDECEA; --or:#B7791F; --orc:#FFF6E0; --texte:#1D2A22; --muted:#5F6F66; --bord:#D7E2DA; --fond:#F6F8F6; }
+  *{ box-sizing:border-box; }
+  body{ margin:0; background:var(--fond); color:var(--texte); font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif; font-size:16px; line-height:1.45; }
+  main{ max-width:560px; margin:0 auto; padding:18px 16px 40px; }
+  h1{ font-size:21px; margin:4px 0 4px; }
+  .sub{ color:var(--muted); font-size:14px; margin-bottom:16px; }
+  .carte{ background:#fff; border:1px solid var(--bord); border-radius:14px; padding:14px; margin-bottom:12px; }
+  .etape{ font-weight:700; margin-bottom:6px; }
+  button{ width:100%; border:0; border-radius:12px; padding:14px; font-size:17px; font-weight:700; background:var(--vert); color:#fff; cursor:pointer; }
+  button.sec{ background:#fff; color:var(--vert); border:2px solid var(--vert); }
+  button:disabled{ opacity:.45; }
+  .verdict{ border-radius:12px; padding:12px 14px; font-weight:600; margin-bottom:12px; display:none; }
+  .ok{ background:var(--vertc); color:#14532D; border:1px solid #9BD3B4; }
+  .ko{ background:var(--rougec); color:var(--rouge); border:1px solid #F3B5AE; }
+  .att{ background:var(--orc); color:#7A4B0B; border:1px solid #F1D08A; }
+  ol{ padding-left:20px; margin:6px 0 0; font-size:14.5px; }
+  pre{ white-space:pre-wrap; word-break:break-word; font-size:12px; background:#F1F4F2; border-radius:10px; padding:10px; max-height:260px; overflow:auto; margin:8px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>🖨️ Test de l'imprimante Bluetooth</h1>
+  <div class="sub">Pour savoir si la <b>B410</b> peut recevoir les reçus de PROVENDA directement depuis ce téléphone.</div>
+
+  <div id="verdict" class="verdict"></div>
+
+  <div class="carte">
+    <div class="etape">Avant de commencer</div>
+    <ol>
+      <li>Imprimante <b>allumée</b>, rouleau en place, couvercle fermé.</li>
+      <li>Sur le téléphone : <b>Bluetooth activé</b> et <b>Localisation activée</b> (Android l'exige pour chercher).</li>
+      <li>Ouvrir cette page dans <b>Chrome</b> (pas dans WhatsApp).</li>
+      <li>Ne PAS jumeler l'imprimante dans les réglages Android : la page s'en charge.</li>
+    </ol>
+  </div>
+
+  <div class="carte">
+    <div class="etape">1. Chercher l'imprimante</div>
+    <button id="b-chercher">🔎 Chercher l'imprimante</button>
+    <div style="font-size:13.5px;color:var(--muted);margin-top:8px">Une liste s'ouvre : choisis <b>B410</b> (ou un nom qui y ressemble), puis « Associer ».</div>
+  </div>
+
+  <div class="carte">
+    <div class="etape">2. Imprimer un ticket de test</div>
+    <button id="b-imprimer" disabled>🧾 Imprimer le test</button>
+  </div>
+
+  <div class="carte">
+    <div class="etape">Rapport à envoyer</div>
+    <button id="b-copier" class="sec">📋 Copier le rapport</button>
+    <pre id="journal">—</pre>
+  </div>
+</main>
+
+<script>
+// Services BLE courants des imprimantes thermiques chinoises. Chrome n'ouvre
+// QUE les services déclarés ici : une liste large augmente les chances.
+const SERVICES = [
+  '000018f0-0000-1000-8000-00805f9b34fb', '0000ff00-0000-1000-8000-00805f9b34fb',
+  '0000ffe0-0000-1000-8000-00805f9b34fb', '0000fee7-0000-1000-8000-00805f9b34fb',
+  '0000ae30-0000-1000-8000-00805f9b34fb', '0000ae00-0000-1000-8000-00805f9b34fb',
+  '0000ff12-0000-1000-8000-00805f9b34fb', '0000ffb0-0000-1000-8000-00805f9b34fb',
+  '0000fff0-0000-1000-8000-00805f9b34fb', '0000ffd0-0000-1000-8000-00805f9b34fb',
+  '0000ffa0-0000-1000-8000-00805f9b34fb', '0000ff80-0000-1000-8000-00805f9b34fb',
+  '49535343-fe7d-4ae5-8fa9-9fafd205e455', 'e7810a71-73ae-499d-8c15-faa9aef0c3f2',
+];
+const J = [];
+const $ = id => document.getElementById(id);
+function log(t){ J.push(t); $('journal').textContent = J.join('\n'); }
+function verdict(cls, html){ const v=$('verdict'); v.className='verdict '+cls; v.innerHTML=html; v.style.display='block'; }
+
+let device=null, ecriture=null;
+
+log('Navigateur : ' + navigator.userAgent);
+if(!navigator.bluetooth){
+  verdict('ko', '❌ Ce navigateur ne sait pas utiliser le Bluetooth.<br>Ouvre cette page dans <b>Chrome</b> sur Android (pas WhatsApp, pas Safari/iPhone).');
+  log('navigator.bluetooth absent');
+  $('b-chercher').disabled = true;
+}
+
+$('b-chercher').onclick = async () => {
+  try{
+    log('— Recherche…');
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices:true, optionalServices:SERVICES });
+    log('Choisi : ' + (device.name || '(sans nom)') + ' · id ' + device.id);
+    const gatt = await device.gatt.connect();
+    log('Connecté ✓');
+    const services = await gatt.getPrimaryServices();
+    log(services.length + ' service(s) ouvert(s)');
+    const candidats = [];
+    for(const s of services){
+      let chars=[];
+      try{ chars = await s.getCharacteristics(); }catch(e){ log('  ' + s.uuid + ' : caractéristiques illisibles (' + e.message + ')'); continue; }
+      for(const c of chars){
+        const p=c.properties, props=[p.write&&'write', p.writeWithoutResponse&&'writeNoResp', p.notify&&'notify', p.read&&'read'].filter(Boolean).join(',');
+        log('  ' + s.uuid + ' › ' + c.uuid + ' [' + props + ']');
+        if(p.write || p.writeWithoutResponse) candidats.push(c);
+      }
+    }
+    // On préfère « écriture sans réponse » (plus rapide), sinon l'écriture simple.
+    ecriture = candidats.find(c=>c.properties.writeWithoutResponse) || candidats[0] || null;
+    if(ecriture){
+      log('Voie d\'impression retenue : ' + ecriture.uuid);
+      verdict('ok', '✅ L\'imprimante <b>' + (device.name||'') + '</b> répond en Bluetooth.<br>Appuie maintenant sur « Imprimer le test ».');
+      $('b-imprimer').disabled = false;
+    } else {
+      verdict('att', '⚠️ Connecté à <b>' + (device.name||'?') + '</b>, mais aucune voie d\'impression trouvée.<br>Copie le rapport et envoie-le.');
+    }
+  }catch(e){
+    log('ERREUR recherche : ' + e.name + ' — ' + e.message);
+    if(e.name==='NotFoundError') verdict('att', '⚠️ Aucune imprimante choisie, ou <b>la B410 n\'apparaît pas dans la liste</b>.<br>Si elle n\'y est jamais (imprimante allumée, Bluetooth et Localisation activés), elle n\'a sans doute que l\'ancien Bluetooth, que Chrome ne sait pas utiliser. Copie le rapport et envoie-le.');
+    else verdict('ko', '❌ ' + e.message + '<br>Copie le rapport et envoie-le.');
+  }
+};
+
+// Le ticket de test en langage TSC (TSPL), papier CONTINU 80 mm (GAP 0).
+function ticketTSC(){
+  const d=new Date(), h=d.toLocaleString('fr-FR');
+  return [
+    'SIZE 72 mm,45 mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
+    'TEXT 20,15,"4",0,1,1,"PROVENDA"',
+    'TEXT 20,70,"3",0,1,1,"Test Bluetooth OK"',
+    'BAR 20,115,530,3',
+    'TEXT 20,135,"2",0,1,1,"' + h.replace(/"/g,'') + '"',
+    'TEXT 20,175,"2",0,1,1,"Si tu lis ceci, les recus peuvent partir"',
+    'TEXT 20,205,"2",0,1,1,"directement de PROVENDA."',
+    'PRINT 1,1', ''
+  ].join('\r\n');
+}
+
+async function envoyer(car, octets){
+  const taille = 20;   // paquets BLE prudents : passent partout
+  for(let i=0;i<octets.length;i+=taille){
+    const morceau = octets.slice(i, i+taille);
+    if(car.properties.writeWithoutResponse) await car.writeValueWithoutResponse(morceau);
+    else await car.writeValueWithResponse(morceau);
+    await new Promise(r=>setTimeout(r, 15));
+  }
+}
+
+$('b-imprimer').onclick = async () => {
+  if(!ecriture){ return; }
+  $('b-imprimer').disabled = true;
+  try{
+    if(!device.gatt.connected){ log('Reconnexion…'); await device.gatt.connect(); }
+    const octets = new TextEncoder().encode(ticketTSC());
+    log('— Envoi de ' + octets.length + ' octets (TSC)…');
+    await envoyer(ecriture, octets);
+    log('Envoi terminé ✓');
+    verdict('ok', '✅ Ticket envoyé.<br><b>Le papier est-il sorti avec « PROVENDA — Test Bluetooth OK » ?</b><br>Copie le rapport et dis-moi ce qui est sorti (texte, page blanche, rien).');
+  }catch(e){
+    log('ERREUR impression : ' + e.name + ' — ' + e.message);
+    verdict('ko', '❌ L\'envoi a échoué : ' + e.message + '<br>Copie le rapport et envoie-le.');
+  }finally{ $('b-imprimer').disabled = false; }
+};
+
+$('b-copier').onclick = async () => {
+  const txt = J.join('\n');
+  try{ await navigator.clipboard.writeText(txt); $('b-copier').textContent='✓ Rapport copié — colle-le dans le chat'; }
+  catch(_){ const r=document.createRange(); r.selectNodeContents($('journal')); const s=getSelection(); s.removeAllRanges(); s.addRange(r); $('b-copier').textContent='Sélectionné — fais « Copier »'; }
+};
+</script>
+</body>
+</html>
