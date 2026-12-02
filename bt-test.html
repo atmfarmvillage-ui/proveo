@@ -53,8 +53,17 @@
   </div>
 
   <div class="carte">
-    <div class="etape">2. Imprimer un ticket de test</div>
-    <button id="b-imprimer" disabled>🧾 Imprimer le test</button>
+    <div class="etape">2. Imprimer la règle + les accents</div>
+    <button id="b-imprimer" disabled>📏 Imprimer la règle</button>
+    <div style="font-size:13.5px;color:var(--muted);margin-top:8px">Le haut du ticket porte une règle de <b>0 à 20</b>. Note le <b>premier chiffre entier</b> qu'on voit à gauche.</div>
+  </div>
+
+  <div class="carte">
+    <div class="etape">3. Imprimer un reçu dessiné (chronométré)</div>
+    <label style="display:flex;align-items:center;gap:8px;font-size:15px;margin-bottom:10px">Décalage gauche :
+      <input id="decalage" type="number" min="0" max="30" step="1" value="12" style="width:70px;font-size:16px;padding:6px;border:1px solid var(--bord);border-radius:8px"> mm</label>
+    <button id="b-recu" disabled>🧾 Imprimer le reçu dessiné</button>
+    <label style="display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--muted);margin-top:8px"><input id="inverser" type="checkbox"> Inverser les couleurs (seulement si le reçu sort tout noir)</label>
   </div>
 
   <div class="carte">
@@ -114,7 +123,7 @@ $('b-chercher').onclick = async () => {
     if(ecriture){
       log('Voie d\'impression retenue : ' + ecriture.uuid);
       verdict('ok', '✅ L\'imprimante <b>' + (device.name||'') + '</b> répond en Bluetooth.<br>Appuie maintenant sur « Imprimer le test ».');
-      $('b-imprimer').disabled = false;
+      $('b-imprimer').disabled = false; $('b-recu').disabled = false;
     } else {
       verdict('att', '⚠️ Connecté à <b>' + (device.name||'?') + '</b>, mais aucune voie d\'impression trouvée.<br>Copie le rapport et envoie-le.');
     }
@@ -125,46 +134,140 @@ $('b-chercher').onclick = async () => {
   }
 };
 
-// Le ticket de test en langage TSC (TSPL), papier CONTINU 80 mm (GAP 0).
-function ticketTSC(){
-  const d=new Date(), h=d.toLocaleString('fr-FR');
-  return [
-    'SIZE 72 mm,45 mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
-    'TEXT 20,15,"4",0,1,1,"PROVENDA"',
-    'TEXT 20,70,"3",0,1,1,"Test Bluetooth OK"',
-    'BAR 20,115,530,3',
-    'TEXT 20,135,"2",0,1,1,"' + h.replace(/"/g,'') + '"',
-    'TEXT 20,175,"2",0,1,1,"Si tu lis ceci, les recus peuvent partir"',
-    'TEXT 20,205,"2",0,1,1,"directement de PROVENDA."',
-    'PRINT 1,1', ''
-  ].join('\r\n');
+// ── Test n° 2 (DG 02/12/2026) ─────────────────────────────────────────────
+// Test n° 1 : ticket sorti, MAIS ~12 mm coupés à gauche. La B410 a une tête
+// 4 pouces (~104 mm) ; le rouleau 80 mm est centré dedans : x=0 tombe dans le
+// vide. On imprime donc sur toute la largeur de la tête (SIZE 104 mm) et on
+// décale le contenu de « Décalage gauche ». 203 dpi = 8 points par mm.
+const PT_MM = 8, TETE_MM = 104, PAPIER_UTILE_MM = 72;
+
+function decalageMm(){
+  const v = parseInt($('decalage').value, 10);
+  return isFinite(v) && v >= 0 && v <= 30 ? v : 12;
+}
+try{ const m = localStorage.getItem('bt_decalage_mm'); if(m) $('decalage').value = m; }catch(_){}
+$('decalage').onchange = () => { try{ localStorage.setItem('bt_decalage_mm', String(decalageMm())); }catch(_){} };
+
+// Texte en Windows-1252 (accents) : pour é è à ç ° etc., l'octet = le code du
+// caractère (plage Latin-1). Ce qui sort de cette plage devient « ? ».
+function octets1252(txt){
+  const out = new Uint8Array(txt.length);
+  for(let i=0;i<txt.length;i++){ const c = txt.charCodeAt(i); out[i] = c < 256 ? c : 63; }
+  return out;
+}
+function concat(parts){
+  let n = 0; parts.forEach(p => n += p.length);
+  const out = new Uint8Array(n); let o = 0;
+  parts.forEach(p => { out.set(p, o); o += p.length; });
+  return out;
 }
 
+// Règle 0 → 20 mm sur le bord gauche de la TÊTE : le premier chiffre lisible
+// dit où commence vraiment le papier. Puis une ligne d'accents.
+function regleTSC(){
+  const L = ['SIZE ' + TETE_MM + ' mm,40 mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CODEPAGE 1252', 'CLS'];
+  for(let mm=0; mm<=20; mm++){
+    const x = mm * PT_MM;
+    L.push('BAR ' + x + ',0,2,' + (mm % 5 === 0 ? 44 : 24));
+    if(mm % 2 === 0) L.push('TEXT ' + (x + 1) + ',50,"1",0,1,1,"' + mm + '"');
+  }
+  const x0 = decalageMm() * PT_MM + 8;
+  L.push('TEXT ' + x0 + ',100,"3",0,1,1,"Accents : é è ê à ç ù ô"');
+  L.push('TEXT ' + x0 + ',140,"3",0,1,1,"Reçu n° 12 : 3 500 F"');
+  L.push('TEXT ' + x0 + ',190,"2",0,1,1,"Décalage essayé : ' + decalageMm() + ' mm"');
+  L.push('PRINT 1,1', '');
+  return octets1252(L.join('\r\n'));
+}
+
+// Un reçu de démonstration DESSINÉ (canvas) puis converti en points noirs
+// (TSPL BITMAP, mode 0). Largeur utile 72 mm = 576 points.
+function recuCanvas(){
+  const W = PAPIER_UTILE_MM * PT_MM, H = 640;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, W, H); g.fillStyle = '#000';
+  const F = 'system-ui, Roboto, Arial, sans-serif';
+  let y = 0;
+  const centre = (t, taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + F; g.textAlign = 'center'; y += taille + 8; g.fillText(t, W/2, y); };
+  const ligne = (a, b, taille, gras) => { g.font = (gras ? '700 ' : '') + taille + 'px ' + F; y += taille + 10; g.textAlign = 'left'; g.fillText(a, 4, y); g.textAlign = 'right'; g.fillText(b, W - 4, y); };
+  const trait = () => { y += 12; g.fillRect(0, y, W, 3); y += 4; };
+  centre('PROVENDA', 46, true);
+  centre('Pharmacie vétérinaire & provenderie', 22, false);
+  centre(new Date().toLocaleString('fr-FR'), 22, false);
+  trait();
+  ligne('Aliment ponte 50 kg × 2', '37 000 F', 26, false);
+  ligne('Vaccin Newcastle (1 fl.)', '3 500 F', 26, false);
+  ligne('Vitamines AD3E', '1 500 F', 26, false);
+  trait();
+  ligne('TOTAL', '42 000 F', 34, true);
+  ligne('Payé (espèces)', '42 000 F', 24, false);
+  trait();
+  centre('Reçu n° 12 — merci, à bientôt !', 24, false);
+  y += 24;
+  const h = Math.min(H, Math.ceil(y / 8) * 8);
+  return { g, W, h };
+}
+
+function recuTSC(inverser){
+  const { g, W, h } = recuCanvas();
+  const px = g.getImageData(0, 0, W, h).data;
+  const lb = W / 8, data = new Uint8Array(lb * h);
+  // TSPL BITMAP mode 0 : bit 0 = point NOIR, bit 1 = blanc (inverse de l'ESC/POS).
+  for(let yy=0; yy<h; yy++) for(let xx=0; xx<W; xx++){
+    const i = (yy * W + xx) * 4;
+    const noir = (px[i] * 0.3 + px[i+1] * 0.59 + px[i+2] * 0.11) < 150;
+    const bitUn = inverser ? noir : !noir;
+    if(bitUn) data[yy * lb + (xx >> 3)] |= (0x80 >> (xx & 7));
+  }
+  const hMm = Math.ceil(h / PT_MM) + 4;
+  const tete = octets1252(['SIZE ' + TETE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
+    'BITMAP ' + (decalageMm() * PT_MM) + ',0,' + lb + ',' + h + ',0,'].join('\r\n'));
+  return { octets: concat([tete, data, octets1252('\r\nPRINT 1,1\r\n')]), h };
+}
+
+// Envoi par paquets : on essaie GROS (rapide) et on réduit si le téléphone
+// refuse. Le journal garde la taille retenue et la durée.
+let tailleOk = 0;
 async function envoyer(car, octets){
-  const taille = 20;   // paquets BLE prudents : passent partout
-  for(let i=0;i<octets.length;i+=taille){
-    const morceau = octets.slice(i, i+taille);
-    if(car.properties.writeWithoutResponse) await car.writeValueWithoutResponse(morceau);
-    else await car.writeValueWithResponse(morceau);
-    await new Promise(r=>setTimeout(r, 15));
+  const sansRep = !!car.properties.writeWithoutResponse;
+  const tailles = tailleOk ? [tailleOk] : [180, 100, 20];
+  let t = 0, i = 0;
+  while(i < octets.length){
+    const taille = tailles[t];
+    const morceau = octets.slice(i, i + taille);
+    try{
+      if(sansRep) await car.writeValueWithoutResponse(morceau);
+      else await car.writeValueWithResponse(morceau);
+    }catch(e){
+      if(!tailleOk && t < tailles.length - 1){ t++; log('  paquet de ' + taille + ' refusé (' + e.message + ') → ' + tailles[t]); continue; }
+      throw e;
+    }
+    if(!tailleOk){ tailleOk = taille; log('  taille de paquet retenue : ' + taille + ' octets'); }
+    i += taille;
+    await new Promise(r => setTimeout(r, sansRep ? 12 : 0));
   }
 }
 
-$('b-imprimer').onclick = async () => {
-  if(!ecriture){ return; }
-  $('b-imprimer').disabled = true;
+async function imprimer(bouton, fabriquer, libelle){
+  if(!ecriture) return;
+  bouton.disabled = true;
   try{
     if(!device.gatt.connected){ log('Reconnexion…'); await device.gatt.connect(); }
-    const octets = new TextEncoder().encode(ticketTSC());
-    log('— Envoi de ' + octets.length + ' octets (TSC)…');
+    const { octets, info } = fabriquer();
+    log('— ' + libelle + ' : ' + octets.length + ' octets' + (info ? ' (' + info + ')' : '') + ', décalage ' + decalageMm() + ' mm…');
+    const t0 = performance.now();
     await envoyer(ecriture, octets);
-    log('Envoi terminé ✓');
-    verdict('ok', '✅ Ticket envoyé.<br><b>Le papier est-il sorti avec « PROVENDA — Test Bluetooth OK » ?</b><br>Copie le rapport et dis-moi ce qui est sorti (texte, page blanche, rien).');
+    const s = ((performance.now() - t0) / 1000).toFixed(1);
+    log('Envoi terminé ✓ en ' + s + ' s');
+    verdict('ok', '✅ ' + libelle + ' envoyé en <b>' + s + ' s</b>.<br>Prends une <b>photo du papier</b>, copie le rapport, et envoie les deux.');
   }catch(e){
-    log('ERREUR impression : ' + e.name + ' — ' + e.message);
+    log('ERREUR ' + libelle + ' : ' + e.name + ' — ' + e.message);
     verdict('ko', '❌ L\'envoi a échoué : ' + e.message + '<br>Copie le rapport et envoie-le.');
-  }finally{ $('b-imprimer').disabled = false; }
-};
+  }finally{ bouton.disabled = false; }
+}
+
+$('b-imprimer').onclick = () => imprimer($('b-imprimer'), () => ({ octets: regleTSC() }), 'Règle + accents');
+$('b-recu').onclick = () => imprimer($('b-recu'), () => { const r = recuTSC($('inverser').checked); return { octets: r.octets, info: '576 × ' + r.h + ' points' }; }, 'Reçu dessiné');
 
 $('b-copier').onclick = async () => {
   const txt = J.join('\n');
