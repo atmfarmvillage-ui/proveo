@@ -2658,6 +2658,17 @@ function basculerTypeProduitVente(type){
   // Cacher le conditionnement (sac kg) pour ferme et véto (vendus à l'unité)
   const condWrap = document.getElementById('vt_poids_sac')?.closest('.fr');
   if(condWrap) condWrap.style.display = (type==='ferme'||type==='veto') ? 'none' : 'block';
+  // DG 02/12 : en Véto, « Nombre de sacs » et « Prix/sac » restaient affichés
+  // quand on venait d'une formule vendue au sac — et taper 15 000 en Prix/sac
+  // DIVISAIT par 50 kg : la vente partait à 300 F/unité. Ventes à l'unité :
+  // conditionnement remis au vrac (caché), champs sac cachés ET vidés.
+  if(type==='ferme'||type==='veto'){
+    const cond=document.getElementById('vt_poids_sac'); if(cond) cond.value='kg';
+    ['vt-nb-sacs-wrap','vt-prix-sac-wrap'].forEach(id=>{ const w=document.getElementById(id); if(w) w.style.display='none'; });
+    ['vt_nb_sacs','vt_prix_sac'].forEach(id=>{ const e=document.getElementById(id); if(e) e.value=''; });
+    const rt=document.getElementById('vt_remise_type');
+    if(rt && rt.value==='sac'){ rt.value='totale'; if(typeof majLabelRemise==='function') majLabelRemise(); }
+  }
   // Adapter les labels Quantité / Prix selon le type
   const qteLbl = document.getElementById('vt-qte-label');
   if(qteLbl) qteLbl.textContent = (type==='ferme'||type==='veto') ? 'Quantité (unités)' : type==='prestation' ? 'Quantité travaillée (kg)' : 'Quantité (kg)';

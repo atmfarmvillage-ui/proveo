@@ -2816,6 +2816,8 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
             <button class="btn btn-g btn-sm admin-only-action" onclick="vetoOuvrirProduit('')">➕ Nouveau produit</button>
           </div>
         </div>
+        <!-- 📍 Le stock d'UN point de vente (DG 02/12 : « les stocks sont mélangés ») -->
+        <div id="veto-pdv-vue" style="margin-bottom:10px"></div>
         <div id="veto-completer"></div>
         <div id="veto-catalogue-liste"></div>
       </div>
@@ -2848,8 +2850,8 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
     </div>
     <input type="hidden" id="vcat_id">
     <input type="hidden" id="vcat_photo">
-    <div style="font-size:11px;line-height:1.45;color:var(--textm);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:12px">
-      Cette fiche décrit le produit et ses prix. <b>La quantité ne se saisit pas ici</b> : chaque arrivage entre par <b>📥 Réception</b>, avec sa propre date de péremption et son point de vente.
+    <div id="vcat_info_neuf" style="font-size:11px;line-height:1.45;color:var(--textm);background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:12px">
+      Prends la photo, vérifie le nom et les prix, enregistre : tu arrives ensuite sur <b>📥 Réception</b> pour la quantité (chaque arrivage a sa date de péremption et son point de vente).
     </div>
     <!-- COMME ZONEO (DG 01/12) : on prend la photo, KEPELA fait le reste —
          il lit l'étiquette (champs VIDES seulement) et la photo est détourée
@@ -2872,16 +2874,22 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
       </div>
     </div>
     <div id="vcat_photo_cmp" style="display:none;margin:0 0 10px;border:1px solid var(--border);border-radius:12px;padding:10px;background:var(--card)"></div>
-    <div class="fr"><label>Nom *</label><input type="text" id="vcat_nom" placeholder="Ex: Vaccin Newcastle · Mangeoire 10 kg"></div>
-    <div class="fg2">
-      <div class="fr"><label>Catégorie</label><select id="vcat_cat" onchange="vetoPrixHint()"></select></div>
-      <div class="fr"><label>Unité de vente</label><select id="vcat_unite"></select></div>
-    </div>
+    <div class="fr"><label>Nom *</label><input type="text" id="vcat_nom" placeholder="Ex: Vaccin Newcastle · Mangeoire 10 kg" onblur="vetoVerifierDoublon()"></div>
+    <!-- DG 02/12 : « éviter les doublons » — un produit qui ressemble à un
+         produit existant est signalé ICI, avec « ➕ Ajouter du stock ». -->
+    <div id="vcat_doublon" style="display:none;margin:-2px 0 10px"></div>
+    <!-- Les prix en HAUT (DG 02/12 : « quand on appuie sur modifier il n'y a pas le prix de vente ») -->
     <div class="fg2">
       <div class="fr"><label>Prix d'achat / unité</label><input type="number" id="vcat_prix_achat" placeholder="0"></div>
       <div class="fr"><label>Prix de vente / unité</label><input type="number" id="vcat_prix_vente" placeholder="0"></div>
     </div>
     <div id="vcat_pv_hint" style="font-size:10px;color:var(--gold);margin:-4px 0 8px"></div>
+    <!-- 📦 Le stock du produit au point de vente choisi + réajuster (en modification seulement) -->
+    <div id="vcat_stock" style="display:none;margin:0 0 12px;border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:var(--card)"></div>
+    <div class="fg2">
+      <div class="fr"><label>Catégorie</label><select id="vcat_cat" onchange="vetoPrixHint()"></select></div>
+      <div class="fr"><label>Unité de vente</label><select id="vcat_unite"></select></div>
+    </div>
     <div class="fg2">
       <div class="fr"><label>Seuil alerte (unités)</label><input type="number" id="vcat_seuil" value="5"></div>
       <div class="fr"><label>Prix sur le marché MIGNA</label><input type="number" id="vcat_migna_prix" placeholder="vide = prix comptoir">
@@ -3979,7 +3987,7 @@ try{
 <script src="js/notes_mp.js?v=1.0.0"></script>
 <script src="js/mp_orphelines.js?v=2.26.1"></script>
 <script src="js/production.js?v=2.44.0"></script>
-<script src="js/ventes.js?v=2.45.0"></script>
+<script src="js/ventes.js?v=2.46.0"></script>
 <script src="js/idempotence.js?v=1.1.0"></script>
 <script src="js/produits_ferme.js?v=1.0.0"></script>
 <script src="js/emballages.js?v=1.4.0"></script>
@@ -4011,7 +4019,7 @@ try{
 <script src="js/reversements.js?v=2.26.2"></script>
 <script src="js/paiements_mp.js?v=2.28.0"></script>
 <script src="js/stock_pf.js?v=2.27.0"></script>
-<script src="js/veto.js?v=3.8.0"></script>
+<script src="js/veto.js?v=3.10.0"></script>
 <script src="js/alertes.js?v=2.27.0"></script>
 <script src="js/exports.js?v=2.26.1"></script>
 <script src="js/bilanss.js?v=2.26.1"></script>
