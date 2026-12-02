@@ -2175,7 +2175,10 @@ function afficherActionsApresVente(venteComplete, client, total, remis, paye, mo
 
 // ── ACTION IMPRIMER (avec marquage en DB) ──
 async function actionImprimerVente(venteId){
-  imprimerRecuThermique(window._lastVenteData);
+  if(typeof btReglageFait==='function' && !btReglageFait()) return;
+  // Appelé SANS attente avant : Chrome n'ouvre la liste Bluetooth que pendant le clic.
+  const ok = await imprimerRecuThermique(window._lastVenteData);
+  if(ok === false) return;   // Bluetooth en échec : déjà expliqué, vente NON marquée
   await SB.from('gp_ventes').update({
     recu_imprime: true,
     recu_imprime_at: new Date().toISOString()
@@ -2190,10 +2193,15 @@ async function actionImprimerVente(venteId){
 
 // ── IMPRESSION DEPUIS DASHBOARD (charge la vente depuis DB) ──
 async function imprimerDepuisDashboard(venteId){
+  if(typeof btReglageFait==='function' && !btReglageFait()) return;
+  // Bluetooth : la connexion part AU CLIC, avant la lecture de la vente.
+  const cxBt = (typeof btActif==='function' && btActif()) ? btPreparer() : null;
+  if(cxBt) cxBt.catch(()=>{});
   const{data:v} = await SB.from('gp_ventes').select('*').eq('id', venteId).maybeSingle();
   if(!v){ notify('Vente introuvable', 'r'); return; }
   const{data:lignes} = await SB.from('gp_ventes_lignes').select('*').eq('vente_id', venteId);
-  imprimerRecuThermique({...v, lignes: lignes||[]});
+  const ok = await imprimerRecuThermique({...v, lignes: lignes||[]}, cxBt);
+  if(ok === false) return;
   await SB.from('gp_ventes').update({
     recu_imprime: true,
     recu_imprime_at: new Date().toISOString()

@@ -437,6 +437,9 @@ function printEtiquetteRouleau(formule, opts){
 // ── FONCTIONS APPELÉES DEPUIS L'UI ─────────────────
 function imprimerVente(venteJson){
   const vente=JSON.parse(decodeURIComponent(venteJson));
+  if(typeof btReglageFait==='function' && !btReglageFait()) return;
+  // Bluetooth : le reçu complet (avec ses lignes) passe par le chemin du tableau de bord.
+  if(typeof btActif==='function' && btActif() && vente.id && typeof imprimerDepuisDashboard==='function'){ imprimerDepuisDashboard(vente.id); return; }
   printRecu(vente);
 }
 
@@ -585,7 +588,11 @@ function printFicheTechniqueLot(formule, numLot, qteProduite, dateLot){
 }
 
 // ── REÇU THERMIQUE 80mm ───────────────────────────
-function imprimerRecuThermique(vente){
+function imprimerRecuThermique(vente, connexionBt){
+  // Téléphone réglé en Bluetooth (bt_print.js) : le reçu part vers la B410.
+  // Renvoie une promesse : true si imprimé, false sinon (la vente n'est alors
+  // PAS marquée « reçu imprimé »).
+  if(typeof btActif==='function' && btActif()) return btImprimerRecu(vente, connexionBt);
   const cfg=GP_CONFIG||{};
   const prov=cfg.nom_provenderie||'PROVENDERIE SADARI';
   const lignes=vente.lignes||[];
