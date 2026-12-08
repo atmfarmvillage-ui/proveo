@@ -643,7 +643,11 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
 <!-- VENTES -->
 <div class="page" id="page-ventes">
   <div class="page-title">Ventes</div>
-  <div class="page-sub">Enregistrer les ventes · Suivi des paiements</div>
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+    <div class="page-sub">Enregistrer les ventes · Suivi des paiements</div>
+    <!-- DG 08/12 : la secrétaire règle elle-même l'imprimante de SON téléphone (n'ouvre que ce réglage local) -->
+    <button class="btn btn-out" style="padding:6px 12px;font-size:13px" onclick="btOuvrirReglage()">🖨️ Imprimante</button>
+  </div>
   <div class="g4" id="ventes-kpis" style="margin-bottom:14px"></div>
   <div class="g2" style="align-items:start">
     <div class="card">
@@ -3986,7 +3990,7 @@ try{
   <script src="js/catalogue.js?v=1.7.0"></script>
   <script src="js/devis.js?v=1.4.0"></script>
   <script src="js/print.js?v=2.33.0"></script>
-  <script src="js/bt_print.js?v=1.2.1"></script>
+  <script src="js/bt_print.js?v=1.2.2"></script>
 <script src="js/dashboard.js?v=2.27.0"></script>
 <script src="js/stock.js?v=2.33.0"></script>
 <script src="js/matieres.js?v=2.35.0"></script>
