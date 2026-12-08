@@ -649,7 +649,7 @@ function imprimerRecuThermique(vente, connexionBt){
     .num{text-align:right}
     .tampon-paye{position:absolute;top:38%;left:50%;transform:translate(-50%,-50%) rotate(-18deg);border:3px solid #16a34a;color:#16a34a;font-size:28px;font-weight:bold;padding:4px 18px;letter-spacing:2px;opacity:.55;pointer-events:none;font-family:Arial,sans-serif;border-radius:6px}
     .qr-box{text-align:center;margin-top:8px;padding-top:6px;border-top:1px dashed #000}
-    .qr-box img{width:100px;height:100px;image-rendering:pixelated}
+    .qr-box img{width:120px;height:120px;image-rendering:pixelated;margin:8px 0}
     .qr-box .qr-cap{font-size:8px;color:#555;margin-top:2px}`;
 
   const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Reçu</title>
