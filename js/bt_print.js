@@ -32,6 +32,20 @@ function btLire(cle, defaut){ try{ const v = localStorage.getItem(cle); return v
 function btEcrire(cle, v){ try{ localStorage.setItem(cle, v); }catch(_){} }
 function btModeImpression(){ return btLire('prov_imp_mode', ''); }          // '' | 'bt' | 'normal'
 function btLargeurPapier(){ return btLire('prov_imp_largeur', '58') === '80' ? '80' : '58'; }
+// Décalage fin PAR APPAREIL (DG 08/12) : une 2e B410 du même modèle coupait le
+// bord gauche du reçu. + = vers la droite, - = vers la gauche, en mm, ajouté au
+// décalage du format ; le reçu reste toujours dans la largeur déclarée (SIZE).
+const BT_DECALAGE_MIN = -10, BT_DECALAGE_MAX = 20;
+function btBorner(v, a, b){ return Math.max(a, Math.min(b, v)); }
+function btDecalageReglage(){
+  const v = parseInt(btLire('prov_imp_decalage', '0'), 10);
+  return Number.isFinite(v) ? btBorner(v, BT_DECALAGE_MIN, BT_DECALAGE_MAX) : 0;
+}
+function btDecalageMm(largeur, reglage){
+  const f = BT_FORMATS[largeur || btLargeurPapier()];
+  const r = reglage == null ? btDecalageReglage() : reglage;
+  return btBorner(f.decalageMm + r, 0, BT_SIZE_MM - f.largeurMm);
+}
 function btDisponible(){ return !!(typeof navigator !== 'undefined' && navigator.bluetooth); }
 function btActif(){ return btModeImpression() === 'bt' && btDisponible(); }
 
@@ -352,7 +366,7 @@ async function btImprimerRecu(vente, connexion, opts){
     const { g, W, h } = await btDessinerRecu(modele);
     const px = g.getImageData(0, 0, W, h).data;
     const tranches = opts.tranches != null ? opts.tranches : btModeTranches();
-    const octets = btCommandesImage(px, W, h, BT_FORMATS[btLargeurPapier()].decalageMm, tranches ? BT_TRANCHE_MM : 0);
+    const octets = btCommandesImage(px, W, h, btDecalageMm(), tranches ? BT_TRANCHE_MM : 0);
     if(opts.mesure) opts.mesure.octets = octets.length, opts.mesure.hauteurMm = h / BT_PT_MM;
     if(!_btDevice.gatt.connected) car = await _btBrancher(_btDevice);
     await btEnvoyer(car, octets);
@@ -423,6 +437,13 @@ function btOuvrirReglage(){
       <label style="flex:1;border:1px solid var(--border,#ddd);border-radius:10px;padding:8px;font-size:13px;cursor:pointer"><input type="radio" name="bt-larg" value="58" ${larg === '58' ? 'checked' : ''} style="width:auto"> 58 mm</label>
       <label style="flex:1;border:1px solid var(--border,#ddd);border-radius:10px;padding:8px;font-size:13px;cursor:pointer"><input type="radio" name="bt-larg" value="80" ${larg === '80' ? 'checked' : ''} style="width:auto"> 80 mm</label>
     </div>
+    <div style="font-weight:600;font-size:13px;margin:14px 0 4px">Position du reçu sur le papier</div>
+    <div style="font-size:12px;color:var(--textm,#666);margin-bottom:8px">Bord gauche coupé ? Pousse vers la droite. Bord droit coupé ? Vers la gauche. Puis « Enregistrer + test ».</div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <button type="button" class="btn btn-out" style="flex:1;justify-content:center" onclick="btAjusterDecalage(-1)">← 1 mm</button>
+      <div id="bt-decalage-val" data-val="${btDecalageReglage()}" style="flex:1.3;text-align:center;font-size:13px;font-weight:600">${_btTexteDecalage(btDecalageReglage())}</div>
+      <button type="button" class="btn btn-out" style="flex:1;justify-content:center" onclick="btAjusterDecalage(1)">1 mm →</button>
+    </div>
     <div style="display:flex;gap:8px;margin-top:16px;flex-wrap:wrap">
       <button class="btn btn-g" style="flex:1;justify-content:center" onclick="btEnregistrerReglage()">✓ Enregistrer</button>
       <button class="btn btn-out" style="flex:1;justify-content:center" onclick="btEnregistrerReglage(true)">🧾 Enregistrer + test</button>
@@ -431,11 +452,27 @@ function btOuvrirReglage(){
   m.style.display = 'flex';
 }
 
+function _btTexteDecalage(v){
+  return v === 0 ? 'Position d\'origine' : (v > 0 ? v + ' mm vers la droite' : (-v) + ' mm vers la gauche');
+}
+// Boutons ← / → : ne fait que préparer la valeur, enregistrée avec le reste.
+// Au bout de la plage, on le DIT (sinon l'appui semble ne rien faire).
+function btAjusterDecalage(pas){
+  const dv = document.getElementById('bt-decalage-val'); if(!dv) return;
+  const avant = parseInt(dv.dataset.val, 10) || 0;
+  const v = btBorner(avant + pas, BT_DECALAGE_MIN, BT_DECALAGE_MAX);
+  const larg = (document.querySelector('input[name="bt-larg"]:checked') || {}).value || btLargeurPapier();
+  if(v === avant || btDecalageMm(larg, v) === btDecalageMm(larg, avant)){ notify('Le reçu ne peut pas aller plus loin de ce côté', 'r'); return; }
+  dv.dataset.val = String(v); dv.textContent = _btTexteDecalage(v);
+}
+
 function btEnregistrerReglage(avecTest){
   const mode = (document.querySelector('input[name="bt-mode"]:checked') || {}).value;
   const larg = (document.querySelector('input[name="bt-larg"]:checked') || {}).value || '58';
   if(!mode){ notify('Choisis Bluetooth ou impression normale', 'r'); return; }
   btEcrire('prov_imp_mode', mode); btEcrire('prov_imp_largeur', larg);
+  const dv = document.getElementById('bt-decalage-val');
+  if(dv) btEcrire('prov_imp_decalage', String(btBorner(parseInt(dv.dataset.val, 10) || 0, BT_DECALAGE_MIN, BT_DECALAGE_MAX)));
   document.getElementById('modal-bt-reglage').style.display = 'none';
   notify(mode === 'bt' ? '✓ Cet appareil imprime en Bluetooth' : '✓ Cet appareil utilise l\'impression normale', '');
   if(avecTest){
