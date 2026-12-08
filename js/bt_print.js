@@ -225,15 +225,29 @@ function btRecuModele(vente, cfg, client){
 // ── Dessin + conversion en commandes TSC ────────────────────────────────
 // QR fabriqué SUR LE TÉLÉPHONE (QRious, déjà chargé pour les cartes) : pas
 // besoin de réseau. Noir pur pour le papier thermique.
-// Le lien de carte (~130 car.) est plus dense que l'ancien code : niveau L
-// (papier propre) et 264 points ≈ 33 mm, dessiné SANS lissage → modules nets.
-const BT_QR_PX = 264;
+// 08/12 : le 1er QR « lien » ne passait pas au téléphone. Causes : pas de marge
+// blanche (zone de silence) et modules de taille INÉGALE (QR redimensionné ×0,75
+// avec la toile du reçu). Désormais : QR réduit à 1 pixel = 1 module, puis posé
+// à un nombre ENTIER de points d'impression par module (7 pt ≈ 0,9 mm), sans lissage.
+const BT_QR_PT_MODULE = 7;
 function _btChargerQR(data){
   try{
     if(typeof QRious === 'undefined') return Promise.resolve(null);
-    const c = document.createElement('canvas');
-    new QRious({ element: c, value: data, size: BT_QR_PX, level: 'L', padding: 0, background: '#FFFFFF', foreground: '#000000' });
-    return Promise.resolve(c);
+    const S = 1000, c = document.createElement('canvas');
+    new QRious({ element: c, value: data, size: S, level: 'L', padding: 0, background: '#FFFFFF', foreground: '#000000' });
+    const px = c.getContext('2d').getImageData(0, 0, S, S).data;
+    const noir = (x, y) => px[(y * S + x) * 4] < 128;
+    let o = 0; while(o < S && !noir(o, o)) o++;                  // coin du motif de repérage
+    let run = 0; while(o + run < S && noir(o + run, o)) run++;   // largeur du motif = 7 modules
+    const ms = run / 7, n = Math.round((S - 2 * o) / ms);
+    if(!(ms >= 2) || n < 21 || n > 177) return Promise.resolve(null);
+    const q = document.createElement('canvas'); q.width = n; q.height = n;
+    const gq = q.getContext('2d'); gq.fillStyle = '#fff'; gq.fillRect(0, 0, n, n); gq.fillStyle = '#000';
+    for(let my = 0; my < n; my++) for(let mx = 0; mx < n; mx++){
+      if(noir(Math.floor(o + (mx + .5) * ms), Math.floor(o + (my + .5) * ms))) gq.fillRect(mx, my, 1, 1);
+    }
+    q.n = n;
+    return Promise.resolve(q);
   }catch(_){ return Promise.resolve(null); }
 }
 
@@ -300,9 +314,15 @@ function _btMiseEnPage(g, modele, qrImg, LW){
       y += 58;
     } else if(o.k === 'qr' && qrImg){
       police(24, true); g.textAlign = 'center'; y += 34; g.fillText('Votre carte de fidélité', LW / 2, y);
-      y += 10; g.imageSmoothingEnabled = false;
-      g.drawImage(qrImg, (LW - BT_QR_PX) / 2, y, BT_QR_PX, BT_QR_PX); y += BT_QR_PX;
+      // Position et taille en POINTS D'IMPRESSION entiers (k = points / unité logique).
+      const k = g.getTransform ? g.getTransform().a : 1;
+      const cote = qrImg.n * BT_QR_PT_MODULE;                    // en points
+      y += 36;
+      const xPt = Math.floor((LW * k - cote) / 2), yPt = Math.round(y * k);
+      g.imageSmoothingEnabled = false;
+      g.drawImage(qrImg, xPt / k, yPt / k, cote / k, cote / k);
       g.imageSmoothingEnabled = true;
+      y = yPt / k + cote / k + 14;
       police(20); y += 28; g.fillText('Scannez-le : vos points et vos bons', LW / 2, y);
       y += 26; g.fillText('Présentez-le à la caisse', LW / 2, y);
     }

@@ -84,9 +84,11 @@ const _RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 function lienCarteClient(client){
   if(!client || !client.id || !client.qr_token || typeof GP_ADMIN_ID === 'undefined' || !GP_ADMIN_ID) return null;
   if(![client.id, client.qr_token, GP_ADMIN_ID].every(x => _RE_UUID.test(String(x)))) return null;
-  const num = client.numero_membre || client.id.slice(0,6).toUpperCase();
+  // Nom et n° de membre NON inclus : la carte les relit en base (get_carte_data).
+  // Lien plus court = QR moins dense = lisible sur papier thermique (08/12 : le
+  // QR avec le nom ne passait pas au téléphone).
   return CARTE_ORIGIN_FIDELITE + '/carte#' + encoderLienCarte({
-    c: client.id, t: client.qr_token, a: GP_ADMIN_ID, n: client.nom || '', m: num, pa: null, pn: '', og: '3'
+    c: client.id, t: client.qr_token, a: GP_ADMIN_ID, n: '', m: '', pa: null, pn: '', og: '3'
   });
 }
 function _uuidDepuisOctets(b){
