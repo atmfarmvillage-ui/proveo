@@ -75,6 +75,42 @@ function composerPayloadQR(client){
   return `provenda:c:${GP_ADMIN_ID}:${client.id}:${client.qr_token}`;
 }
 
+// ── QR = LIEN DE LA CARTE (DG 08/12) ─────────────────────────────────────
+// Le QR du reçu ouvre la carte du client quand IL le scanne avec son téléphone,
+// et la caisse le lit aussi (lireQRCarte). null si un identifiant n'est pas un
+// UUID (vieux jetons « date-xxx ») : on garde alors l'ancien format.
+const CARTE_ORIGIN_FIDELITE = 'https://fidelite.avifarmer.net';
+const _RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function lienCarteClient(client){
+  if(!client || !client.id || !client.qr_token || typeof GP_ADMIN_ID === 'undefined' || !GP_ADMIN_ID) return null;
+  if(![client.id, client.qr_token, GP_ADMIN_ID].every(x => _RE_UUID.test(String(x)))) return null;
+  const num = client.numero_membre || client.id.slice(0,6).toUpperCase();
+  return CARTE_ORIGIN_FIDELITE + '/carte#' + encoderLienCarte({
+    c: client.id, t: client.qr_token, a: GP_ADMIN_ID, n: client.nom || '', m: num, pa: null, pn: '', og: '3'
+  });
+}
+function _uuidDepuisOctets(b){
+  const h = Array.from(b).map(x => x.toString(16).padStart(2,'0')).join('');
+  return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`;
+}
+// Lit un QR de carte, ancien format (provenda:c:…) OU lien de carte.
+// → { adminId, clientId, token } ou null si ce n'est pas une carte.
+function lireQRCarte(texte){
+  const s = String(texte || '').trim();
+  const m = s.match(/^provenda:c:([^:]+):([^:]+):(.+)$/);
+  if(m) return { adminId: m[1], clientId: m[2], token: m[3] };
+  const l = s.match(/^https?:\/\/fidelite\.avifarmer\.net\/carte(?:\.html)?\/?#([A-Za-z0-9_-]+)$/);
+  if(!l) return null;
+  try{
+    const std = l[1].replace(/-/g,'+').replace(/_/g,'/');
+    const bin = atob(std + '='.repeat((4 - std.length % 4) % 4));
+    if(bin.length < 50 || bin.charCodeAt(0) !== 0x01) return null;
+    const b = new Uint8Array(bin.length);
+    for(let i = 0; i < bin.length; i++) b[i] = bin.charCodeAt(i);
+    return { clientId: _uuidDepuisOctets(b.slice(2,18)), token: _uuidDepuisOctets(b.slice(18,34)), adminId: _uuidDepuisOctets(b.slice(34,50)) };
+  }catch(_){ return null; }
+}
+
 // ── HELPERS CANVAS (carte de fidélité) ───────────
 function _rrPath(ctx,x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
 function _rrFill(ctx,x,y,w,h,r){ _rrPath(ctx,x,y,w,h,r); ctx.fill(); }
@@ -492,13 +528,14 @@ async function scannerDepuisFichier(event){
 }
 
 async function onScanQRSuccess(decodedText){
-  // Format attendu : provenda:c:<adminId>:<clientId>:<token>
-  const m = String(decodedText||'').match(/^provenda:c:([^:]+):([^:]+):(.+)$/);
-  if(!m){
-    document.getElementById('sqr-err').textContent='QR non reconnu (format invalide)';
+  // Formats acceptés : provenda:c:<adminId>:<clientId>:<token> OU lien de la carte
+  // (QR des reçus depuis le 08/12, qui ouvre aussi la carte chez le client).
+  const lu = lireQRCarte(decodedText);
+  if(!lu){
+    document.getElementById('sqr-err').textContent='QR non reconnu : ce n\'est pas une carte de fidélité PROVENDA';
     return;
   }
-  const[, adminId, clientId, token] = m;
+  const { adminId, clientId, token } = lu;
   if(adminId !== GP_ADMIN_ID){
     document.getElementById('sqr-err').textContent='Cette carte appartient à une autre provenderie.';
     return;

@@ -141,6 +141,9 @@ function btEstVeto(nom){
 function btPayloadCarte(client){
   if(!client || !client.id || !client.qr_token) return null;
   if(typeof clientAnonyme === 'function' ? clientAnonyme(client.nom) : /^inconnu\b/i.test(String(client.nom || '').trim())) return null;
+  // 08/12 : de préférence le LIEN de la carte (le client le scanne avec son téléphone ;
+  // la caisse le lit aussi), sinon l'ancien format.
+  if(typeof lienCarteClient === 'function'){ const l = lienCarteClient(client); if(l) return l; }
   if(typeof composerPayloadQR === 'function') return composerPayloadQR(client);
   return (typeof GP_ADMIN_ID !== 'undefined' && GP_ADMIN_ID) ? 'provenda:c:' + GP_ADMIN_ID + ':' + client.id + ':' + client.qr_token : null;
 }
@@ -222,11 +225,14 @@ function btRecuModele(vente, cfg, client){
 // ── Dessin + conversion en commandes TSC ────────────────────────────────
 // QR fabriqué SUR LE TÉLÉPHONE (QRious, déjà chargé pour les cartes) : pas
 // besoin de réseau. Noir pur pour le papier thermique.
+// Le lien de carte (~130 car.) est plus dense que l'ancien code : niveau L
+// (papier propre) et 264 points ≈ 33 mm, dessiné SANS lissage → modules nets.
+const BT_QR_PX = 264;
 function _btChargerQR(data){
   try{
     if(typeof QRious === 'undefined') return Promise.resolve(null);
     const c = document.createElement('canvas');
-    new QRious({ element: c, value: data, size: 240, level: 'M', padding: 0, background: '#FFFFFF', foreground: '#000000' });
+    new QRious({ element: c, value: data, size: BT_QR_PX, level: 'L', padding: 0, background: '#FFFFFF', foreground: '#000000' });
     return Promise.resolve(c);
   }catch(_){ return Promise.resolve(null); }
 }
@@ -294,9 +300,11 @@ function _btMiseEnPage(g, modele, qrImg, LW){
       y += 58;
     } else if(o.k === 'qr' && qrImg){
       police(24, true); g.textAlign = 'center'; y += 34; g.fillText('Votre carte de fidélité', LW / 2, y);
-      y += 10; g.drawImage(qrImg, (LW - 220) / 2, y, 220, 220); y += 220;
-      police(20); y += 28; g.fillText('Présentez ce QR à la caisse', LW / 2, y);
-      y += 26; g.fillText('pour cumuler vos points', LW / 2, y);
+      y += 10; g.imageSmoothingEnabled = false;
+      g.drawImage(qrImg, (LW - BT_QR_PX) / 2, y, BT_QR_PX, BT_QR_PX); y += BT_QR_PX;
+      g.imageSmoothingEnabled = true;
+      police(20); y += 28; g.fillText('Scannez-le : vos points et vos bons', LW / 2, y);
+      y += 26; g.fillText('Présentez-le à la caisse', LW / 2, y);
     }
   });
   return y;

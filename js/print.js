@@ -623,7 +623,7 @@ function imprimerRecuThermique(vente, connexionBt){
   try{
     const cli = (vente.client_id && typeof GP_CLIENTS!=='undefined' && Array.isArray(GP_CLIENTS)) ? GP_CLIENTS.find(c=>c.id===vente.client_id) : null;
     const payload = typeof btPayloadCarte==='function' ? btPayloadCarte(cli) : null;
-    if(payload && typeof QRious!=='undefined') qrUrl = new QRious({ value: payload, size: 220, level: 'M', padding: 0, foreground: '#000000', background: '#FFFFFF' }).toDataURL();
+    if(payload && typeof QRious!=='undefined') qrUrl = new QRious({ value: payload, size: 264, level: 'L', padding: 0, foreground: '#000000', background: '#FFFFFF' }).toDataURL();
   }catch(_){ qrUrl=''; }
 
   const css=`
@@ -649,7 +649,7 @@ function imprimerRecuThermique(vente, connexionBt){
     .num{text-align:right}
     .tampon-paye{position:absolute;top:38%;left:50%;transform:translate(-50%,-50%) rotate(-18deg);border:3px solid #16a34a;color:#16a34a;font-size:28px;font-weight:bold;padding:4px 18px;letter-spacing:2px;opacity:.55;pointer-events:none;font-family:Arial,sans-serif;border-radius:6px}
     .qr-box{text-align:center;margin-top:8px;padding-top:6px;border-top:1px dashed #000}
-    .qr-box img{width:70px;height:70px}
+    .qr-box img{width:100px;height:100px;image-rendering:pixelated}
     .qr-box .qr-cap{font-size:8px;color:#555;margin-top:2px}`;
 
   const html=`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Reçu</title>
@@ -695,7 +695,7 @@ ${reste>0?`<div class="row bold"><span>Reste dû</span><span>${fmt(reste)} F</sp
 ${qrUrl?`<div class="qr-box">
   <div style="font-size:10px;font-weight:bold">Votre carte de fidélité</div>
   <img src="${qrUrl}" alt="QR">
-  <div class="qr-cap">Présentez ce QR à la caisse pour cumuler vos points</div>
+  <div class="qr-cap">Scannez-le : vos points et vos bons · Présentez-le à la caisse</div>
 </div>`:''}
 <div class="center" style="font-size:9px;margin-top:4px">${new Date().toLocaleString('fr-FR')}</div>
 </body></html>`;
