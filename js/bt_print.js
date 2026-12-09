@@ -106,10 +106,15 @@ function btPreparer(){
 
 // Envoi par paquets : gros si le téléphone accepte, sinon plus petits.
 let _btTaillePaquet = 0;
+// 09/12 (DG : « le client est déjà parti ») : on essaie d'abord de GROS paquets
+// (509 = le maximum BLE quand Chrome a négocié un grand MTU), pause réduite
+// à 4 ms, et un paquet refusé EN COURS de route est retenté (3 fois) au lieu
+// de faire échouer tout le reçu.
+const BT_TAILLES_PAQUET = [509, 244, 180, 100, 20];
 async function btEnvoyer(car, octets){
   const sansRep = !!car.properties.writeWithoutResponse;
-  const tailles = _btTaillePaquet ? [_btTaillePaquet] : [180, 100, 20];
-  let t = 0, i = 0;
+  const tailles = _btTaillePaquet ? [_btTaillePaquet] : BT_TAILLES_PAQUET;
+  let t = 0, i = 0, essais = 0;
   while(i < octets.length){
     const taille = tailles[t];
     const morceau = octets.slice(i, i + taille);
@@ -118,11 +123,12 @@ async function btEnvoyer(car, octets){
       else await car.writeValueWithResponse(morceau);
     }catch(e){
       if(!_btTaillePaquet && t < tailles.length - 1){ t++; continue; }
+      if(_btTaillePaquet && essais < 3){ essais++; await new Promise(r => setTimeout(r, 60)); continue; }
       throw e;
     }
     if(!_btTaillePaquet) _btTaillePaquet = taille;
-    i += taille;
-    await new Promise(r => setTimeout(r, sansRep ? 12 : 0));
+    i += taille; essais = 0;
+    if(sansRep) await new Promise(r => setTimeout(r, 4));
   }
 }
 
@@ -344,6 +350,99 @@ const BT_TRANCHE_MM = 80;
 // Par défaut : UN bloc (seul mode vérifié sur papier). Les tranches s'activent
 // quand le test « 30 articles » aura montré qu'elles se recollent sans trou.
 function btModeTranches(){ return btLire('prov_imp_tranches', '0') === '1'; }
+// ── Rendu RAPIDE (DG 09/12) : l'imprimante écrit elle-même ───────────────
+// Au lieu d'une image (~45 000 octets), on envoie le TEXTE avec ses polices
+// internes (TSPL TEXT, CODEPAGE 1252 : accents validés au test n° 2) et le QR
+// fabriqué par l'imprimante (QRCODE) : ~1 500 octets, quelques dixièmes de
+// seconde même en paquets de 20 octets. Même contenu que l'image (btRecuModele).
+// Polices TSC à chasse fixe : largeur du caractère en points (espace compris).
+const BT_POLICES = { '2': { l: 12, h: 20 }, '3': { l: 16, h: 24 }, '4': { l: 24, h: 32 } };
+function btModeRendu(){ return btLire('prov_imp_rendu', 'image') === 'texte' ? 'texte' : 'image'; }
+// Unicode → octets CP1252 (les espaces fines des montants fr-FR deviennent des espaces).
+const _BT_CP1252 = { 0x2014: 0x97, 0x2013: 0x96, 0x2019: 0x92, 0x2018: 0x91, 0x201C: 0x93, 0x201D: 0x94,
+  0x2026: 0x85, 0x20AC: 0x80, 0x202F: 0x20, 0x00A0: 0x20, 0x2009: 0x20 };
+function _btCp1252(txt){
+  let out = '';
+  for(const ch of String(txt)){
+    const c = ch.codePointAt(0);
+    out += String.fromCharCode(_BT_CP1252[c] != null ? _BT_CP1252[c] : (c < 256 ? c : 63));
+  }
+  return out.replace(/"/g, "'");                       // le guillemet fermerait la chaîne TSPL
+}
+function _btCouperCar(txt, n){
+  const mots = String(txt).split(/\s+/), out = []; let cur = '';
+  mots.forEach(m => {
+    while(m.length > n){ if(cur){ out.push(cur); cur = ''; } out.push(m.slice(0, n)); m = m.slice(n); }
+    const essai = cur ? cur + ' ' + m : m;
+    if(essai.length <= n) cur = essai; else { out.push(cur); cur = m; }
+  });
+  if(cur || !out.length) out.push(cur);
+  return out;
+}
+// taille du modèle (px logiques du rendu image) → police TSC
+function _btPolice(taille){ return taille >= 34 ? '4' : taille >= 26 ? '3' : '2'; }
+function btCommandesTexte(modele, decalageMm, largeurMm){
+  const X0 = decalageMm * BT_PT_MM, LP = largeurMm * BT_PT_MM;   // en points
+  const L = [];
+  let y = 4;
+  const texte = (x, yy, pol, t, gras) => {
+    L.push('TEXT ' + (X0 + x) + ',' + yy + ',"' + pol + '",0,1,1,"' + _btCp1252(t) + '"');
+    if(gras) L.push('TEXT ' + (X0 + x + 1) + ',' + yy + ',"' + pol + '",0,1,1,"' + _btCp1252(t) + '"');
+  };
+  modele.ops.forEach(o => {
+    if(o.k === 'centre' || o.k === 'texte'){
+      const pol = _btPolice(o.taille), P = BT_POLICES[pol], n = Math.floor(LP / P.l);
+      _btCouperCar(o.t, n).forEach(l => {
+        const x = o.k === 'centre' ? Math.max(0, Math.floor((LP - l.length * P.l) / 2)) : 0;
+        texte(x, y, pol, l, o.gras); y += P.h + (o.serre ? 4 : 6);
+      });
+    } else if(o.k === 'ligne'){
+      const pol = _btPolice(o.taille), P = BT_POLICES[pol], n = Math.floor(LP / P.l);
+      const b = String(o.b), place = Math.max(4, n - b.length - 1);
+      _btCouperCar(o.a, place).forEach((l, i) => {
+        texte(0, y, pol, l, o.gras);
+        if(i === 0) texte(LP - b.length * P.l, y, pol, b, o.gras);
+        y += P.h + (o.serre ? 4 : 6);
+      });
+    } else if(o.k === 'trait'){
+      y += 6; L.push('BAR ' + X0 + ',' + y + ',' + LP + ',2'); y += 10;
+    } else if(o.k === 'statut'){
+      const P = BT_POLICES['4'], lt = o.t.length * P.l + 32, bx = Math.floor((LP - lt) / 2);
+      y += 6;
+      texte(bx + 16, y + 6, '4', o.t, true);
+      L.push('REVERSE ' + (X0 + bx) + ',' + y + ',' + lt + ',' + (P.h + 12));   // texte blanc sur fond noir
+      y += P.h + 20;
+    } else if(o.k === 'qr'){
+      const P = BT_POLICES['3'];
+      y += 10; texte(Math.floor((LP - 23 * P.l) / 2), y, '3', 'Votre carte de fidélité', true); y += P.h + 14;
+      const n = 41, cote = n * BT_QR_PT_MODULE;                       // lien court → version 6 (41 modules)
+      L.push('QRCODE ' + (X0 + Math.floor((LP - cote) / 2)) + ',' + y + ',L,' + BT_QR_PT_MODULE + ',A,0,"' + _btCp1252(o.data) + '"');
+      y += cote + 14;
+      const P2 = BT_POLICES['2'];
+      ['Scannez-le : vos points et vos bons', 'Présentez-le à la caisse'].forEach(l => {
+        texte(Math.max(0, Math.floor((LP - l.length * P2.l) / 2)), y, '2', l); y += P2.h + 4;
+      });
+    }
+  });
+  y += 40;
+  const hMm = Math.ceil(y / BT_PT_MM) + 2;
+  const tete = ['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CODEPAGE 1252', 'CLS'];
+  return _btOctets(tete.concat(L, ['PRINT 1,1', '']).join('\r\n'));
+}
+
+// Bandes de lignes contenant de l'encre (octet ≠ 0xFF), fusionnées tant
+// qu'elles se suivent ; chaque bande est recadrée à ses octets utiles.
+function _btBandesEncrees(data, lb, y0, hb){
+  const bandes = []; let cur = null;
+  for(let y = y0; y < y0 + hb; y++){
+    let a = -1, z = -1;
+    for(let o = 0; o < lb; o++) if(data[y * lb + o] !== 0xFF){ if(a < 0) a = o; z = o; }
+    if(a < 0){ cur = null; continue; }
+    if(cur && cur.y + cur.n === y){ cur.n++; cur.o0 = Math.min(cur.o0, a); cur.o1 = Math.max(cur.o1, z + 1); }
+    else { cur = { y, n: 1, o0: a, o1: z + 1 }; bandes.push(cur); }
+  }
+  return bandes;
+}
 function btCommandesImage(px, W, h, decalageMm, trancheMm){
   const lb = W / 8, data = new Uint8Array(lb * h);
   for(let yy = 0; yy < h; yy++) for(let xx = 0; xx < W; xx++){
@@ -353,13 +452,21 @@ function btCommandesImage(px, W, h, decalageMm, trancheMm){
   }
   const pas = trancheMm ? trancheMm * BT_PT_MM : h;      // hauteur d'une tranche, en points (multiple de 8)
   const morceaux = [];
+  const x0 = decalageMm * BT_PT_MM;
   for(let y0 = 0; y0 < h; y0 += pas){
     const hb = Math.min(pas, h - y0);                     // h est un multiple de 8 → hb aussi
     const hMm = trancheMm ? hb / BT_PT_MM : Math.ceil(hb / BT_PT_MM) + 2;
-    morceaux.push(_btOctets(['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
-      'BITMAP ' + (decalageMm * BT_PT_MM) + ',0,' + lb + ',' + hb + ',0,'].join('\r\n')));
-    morceaux.push(data.subarray(y0 * lb, (y0 + hb) * lb));
-    morceaux.push(_btOctets('\r\nPRINT 1,1\r\n'));
+    morceaux.push(_btOctets(['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS', ''].join('\r\n')));
+    // 09/12 : on n'envoie QUE les zones encrées (bandes de lignes, recadrées en
+    // largeur) : le blanc ne voyage plus. CLS a déjà blanchi l'étiquette.
+    _btBandesEncrees(data, lb, y0, hb).forEach(b => {
+      const larg = b.o1 - b.o0;
+      morceaux.push(_btOctets('BITMAP ' + (x0 + b.o0 * 8) + ',' + (b.y - y0) + ',' + larg + ',' + b.n + ',0,'));
+      const bloc = new Uint8Array(larg * b.n);
+      for(let r = 0; r < b.n; r++) bloc.set(data.subarray((b.y + r) * lb + b.o0, (b.y + r) * lb + b.o1), r * larg);
+      morceaux.push(bloc); morceaux.push(_btOctets('\r\n'));
+    });
+    morceaux.push(_btOctets('PRINT 1,1\r\n'));
   }
   let n = 0; morceaux.forEach(m => n += m.length);
   const out = new Uint8Array(n); let o = 0;
@@ -390,15 +497,25 @@ async function btImprimerRecu(vente, connexion, opts){
         try{ await assurerQRToken(client); }catch(_){}
       }
     }
+    const t0 = Date.now();
     const modele = btRecuModele(vente, (typeof GP_CONFIG !== 'undefined' && GP_CONFIG) || {}, client);
-    const { g, W, h } = await btDessinerRecu(modele);
-    const px = g.getImageData(0, 0, W, h).data;
-    const tranches = opts.tranches != null ? opts.tranches : btModeTranches();
-    const octets = btCommandesImage(px, W, h, btDecalageMm(), tranches ? BT_TRANCHE_MM : 0);
-    if(opts.mesure) opts.mesure.octets = octets.length, opts.mesure.hauteurMm = h / BT_PT_MM;
+    const rendu = opts.rendu || btModeRendu();
+    let octets;
+    if(rendu === 'texte'){
+      octets = btCommandesTexte(modele, btDecalageMm(), BT_FORMATS[btLargeurPapier()].largeurMm);
+    } else {
+      const { g, W, h } = await btDessinerRecu(modele);
+      const px = g.getImageData(0, 0, W, h).data;
+      const tranches = opts.tranches != null ? opts.tranches : btModeTranches();
+      octets = btCommandesImage(px, W, h, btDecalageMm(), tranches ? BT_TRANCHE_MM : 0);
+      if(opts.mesure) opts.mesure.hauteurMm = h / BT_PT_MM;
+    }
+    if(opts.mesure) opts.mesure.octets = octets.length;
     if(!_btDevice.gatt.connected) car = await _btBrancher(_btDevice);
     await btEnvoyer(car, octets);
-    notify('✓ Reçu imprimé', '');
+    // Le temps est AFFICHÉ (DG 09/12) : on voit le gain réel sur chaque téléphone.
+    const sec = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
+    notify('✓ Reçu imprimé en ' + sec + ' s (' + (rendu === 'texte' ? 'rapide' : 'image') + ', ' + Math.round(octets.length / 1000) + ' Ko, paquets de ' + _btTaillePaquet + ')', '');
     return true;
   }catch(e){
     btEchec('Le reçu n\'est pas parti : ' + btExpliquerErreur(e), vente);
@@ -465,6 +582,11 @@ function btOuvrirReglage(){
       <label style="flex:1;border:1px solid var(--border,#ddd);border-radius:10px;padding:8px;font-size:13px;cursor:pointer"><input type="radio" name="bt-larg" value="58" ${larg === '58' ? 'checked' : ''} style="width:auto"> 58 mm</label>
       <label style="flex:1;border:1px solid var(--border,#ddd);border-radius:10px;padding:8px;font-size:13px;cursor:pointer"><input type="radio" name="bt-larg" value="80" ${larg === '80' ? 'checked' : ''} style="width:auto"> 80 mm</label>
     </div>
+    <div style="font-weight:600;font-size:13px;margin:14px 0 6px">Type de reçu (Bluetooth)</div>
+    <div style="display:flex;gap:8px">
+      <label style="flex:1;border:1px solid var(--border,#ddd);border-radius:10px;padding:8px;font-size:12px;cursor:pointer;line-height:1.35"><input type="radio" name="bt-rendu" value="texte" ${btModeRendu() === 'texte' ? 'checked' : ''} style="width:auto"> <b>⚡ Rapide</b><br><span style="color:var(--textm,#666)">écrit par l'imprimante, 1 à 2 s</span></label>
+      <label style="flex:1;border:1px solid var(--border,#ddd);border-radius:10px;padding:8px;font-size:12px;cursor:pointer;line-height:1.35"><input type="radio" name="bt-rendu" value="image" ${btModeRendu() === 'image' ? 'checked' : ''} style="width:auto"> <b>🖼️ Image</b><br><span style="color:var(--textm,#666)">plus joli, plus lent</span></label>
+    </div>
     <div style="font-weight:600;font-size:13px;margin:14px 0 4px">Position du reçu sur le papier</div>
     <div style="font-size:12px;color:var(--textm,#666);margin-bottom:8px">Bord gauche coupé ? Pousse vers la droite. Bord droit coupé ? Vers la gauche. Puis « Enregistrer + test ».</div>
     <div style="display:flex;gap:8px;align-items:center">
@@ -499,6 +621,8 @@ function btEnregistrerReglage(avecTest){
   const larg = (document.querySelector('input[name="bt-larg"]:checked') || {}).value || '58';
   if(!mode){ notify('Choisis Bluetooth ou impression normale', 'r'); return; }
   btEcrire('prov_imp_mode', mode); btEcrire('prov_imp_largeur', larg);
+  const rd = (document.querySelector('input[name="bt-rendu"]:checked') || {}).value;
+  if(rd === 'texte' || rd === 'image') btEcrire('prov_imp_rendu', rd);
   const dv = document.getElementById('bt-decalage-val');
   if(dv) btEcrire('prov_imp_decalage', String(btBorner(parseInt(dv.dataset.val, 10) || 0, BT_DECALAGE_MIN, BT_DECALAGE_MAX)));
   document.getElementById('modal-bt-reglage').style.display = 'none';
