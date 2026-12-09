@@ -89,9 +89,17 @@ async function _btBrancher(device){
 
 // À appeler AU CLIC, avant toute attente réseau : Chrome n'ouvre la liste des
 // imprimantes que pendant le geste de l'utilisateur. Renvoie une promesse.
+// Chronomètre du reçu (DG 09/12 : « le 1er vient vite, le 2e trop lent ») :
+// départ AU CLIC (btPreparer est appelé au clic), pour mesurer chaque étape.
+let _btChrono = null;
 function btPreparer(){
-  if(_btCar && _btDevice && _btDevice.gatt.connected) return Promise.resolve(_btCar);
+  const t = Date.now();
+  if(_btCar && _btDevice && _btDevice.gatt.connected){
+    _btChrono = { clic: t, connecte: t, deja: true };
+    return Promise.resolve(_btCar);
+  }
   if(_btConnexion) return _btConnexion;
+  const chrono = _btChrono = { clic: t, connecte: null, deja: false };
   let p;
   if(_btDevice){
     p = _btBrancher(_btDevice);                    // déjà choisie : on rebranche
@@ -100,7 +108,7 @@ function btPreparer(){
     p = navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: BT_SERVICES })
           .then(_btBrancher);
   }
-  _btConnexion = p.finally(() => { _btConnexion = null; });
+  _btConnexion = p.then(c => { chrono.connecte = Date.now(); return c; }).finally(() => { _btConnexion = null; });
   return _btConnexion;
 }
 
@@ -472,6 +480,7 @@ function btCommandesImage(px, W, h, decalageMm, trancheMm){
 // `connexion` : la promesse de btPreparer() lancée au clic (sinon on la lance).
 async function btImprimerRecu(vente, connexion, opts){
   opts = opts || {};
+  const tEntree = Date.now();
   let car;
   try{
     car = await (connexion || btPreparer());
@@ -479,6 +488,9 @@ async function btImprimerRecu(vente, connexion, opts){
     btEchec('Connexion à l\'imprimante impossible : ' + btExpliquerErreur(e), vente);
     return false;
   }
+  const tCx = Date.now();
+  // Chrono du clic en cours seulement (un vieux chrono ne doit pas fausser la mesure).
+  const ch = _btChrono && _btChrono.clic <= tEntree && tEntree - _btChrono.clic < 120000 ? _btChrono : { clic: tEntree, connecte: tCx, deja: false };
   try{
     notify('🖨️ Impression en cours…', 'gold');
     // Le client de la vente : sa carte de fidélité va sur le reçu (token créé
@@ -491,7 +503,7 @@ async function btImprimerRecu(vente, connexion, opts){
         try{ await assurerQRToken(client); }catch(_){}
       }
     }
-    const t0 = Date.now();
+    const tClient = Date.now();
     const modele = btRecuModele(vente, (typeof GP_CONFIG !== 'undefined' && GP_CONFIG) || {}, client);
     const rendu = opts.rendu || btModeRendu();
     let octets;
@@ -505,16 +517,41 @@ async function btImprimerRecu(vente, connexion, opts){
       if(opts.mesure) opts.mesure.hauteurMm = h / BT_PT_MM;
     }
     if(opts.mesure) opts.mesure.octets = octets.length;
-    if(!_btDevice.gatt.connected) car = await _btBrancher(_btDevice);
+    const tPrep = Date.now();
+    const rebranche = !_btDevice.gatt.connected;
+    if(rebranche) car = await _btBrancher(_btDevice);
+    const tRe = Date.now();
     await btEnvoyer(car, octets);
-    // Le temps est AFFICHÉ (DG 09/12) : on voit le gain réel sur chaque téléphone.
-    const sec = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
-    notify('✓ Reçu imprimé en ' + sec + ' s (' + (rendu === 'texte' ? 'rapide' : 'image') + ', ' + Math.round(octets.length / 1000) + ' Ko, paquets de ' + _btTaillePaquet + ')', '');
+    const tFin = Date.now();
+    // Le temps de CHAQUE étape est affiché et gardé (réglage « 🖨️ Imprimante »).
+    const msg = btTexteChrono({ clic: ch.clic, connecte: ch.connecte, deja: ch.deja, entree: tEntree, cx: tCx,
+      client: tClient, prep: tPrep, re: tRe, fin: tFin, rebranche, rendu, octets: octets.length, paquet: _btTaillePaquet });
+    btEcrire('prov_imp_dernier', new Date().toLocaleTimeString('fr-FR') + ' — ' + msg);
+    notify(msg, '');
     return true;
   }catch(e){
     btEchec('Le reçu n\'est pas parti : ' + btExpliquerErreur(e), vente);
     return false;
   }
+}
+
+// « ✓ Reçu imprimé en 9,8 s — vente 1,2 · connexion 6,1 · … » (pur : testable).
+//  vente      = du clic jusqu'à l'appel (lecture de la vente en base, en parallèle de la connexion)
+//  connexion  = attente RESTANTE de l'imprimante après ça (0 si elle était déjà branchée)
+//  carte      = jeton de carte de fidélité créé si le client n'en avait pas
+//  préparation = dessin + commandes ; reconnexion = si la liaison est tombée entre-temps
+function btTexteChrono(c){
+  const s = ms => (Math.max(0, ms) / 1000).toFixed(1).replace('.', ',');
+  const etapes = [
+    'vente ' + s(c.entree - c.clic),
+    'connexion ' + s(c.cx - c.entree) + (c.deja ? ' (déjà branchée)' : ' (branchement ' + s((c.connecte || c.cx) - c.clic) + ')'),
+  ];
+  if(c.client - c.cx >= 100) etapes.push('carte ' + s(c.client - c.cx));
+  etapes.push('préparation ' + s(c.prep - c.client));
+  if(c.rebranche) etapes.push('reconnexion ' + s(c.re - c.prep));
+  etapes.push('envoi ' + s(c.fin - c.re));
+  return '✓ Reçu imprimé en ' + s(c.fin - c.clic) + ' s — ' + etapes.join(' · ') + ' s · '
+    + (c.rendu === 'texte' ? 'rapide' : 'image') + ' ' + Math.max(1, Math.round(c.octets / 1000)) + ' Ko, paquets de ' + c.paquet;
 }
 
 // Échec : on le DIT, avec « Réessayer » et l'accès au réglage.
@@ -592,6 +629,8 @@ function btOuvrirReglage(){
       <button class="btn btn-g" style="flex:1;justify-content:center" onclick="btEnregistrerReglage()">✓ Enregistrer</button>
       <button class="btn btn-out" style="flex:1;justify-content:center" onclick="btEnregistrerReglage(true)">🧾 Enregistrer + test</button>
     </div>
+    ${(() => { let d = ''; try{ d = localStorage.getItem('prov_imp_dernier') || ''; }catch(_){}
+      return d ? `<div style="margin-top:12px;font-size:11.5px;color:var(--textm,#666);line-height:1.4"><b>Dernier reçu :</b> ${d.replace(/[<>&]/g, '')}</div>` : ''; })()}
   </div>`;
   m.style.display = 'flex';
 }
