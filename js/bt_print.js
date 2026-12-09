@@ -387,18 +387,35 @@ function _btCouperCar(txt, n){
 }
 // taille du modèle (px logiques du rendu image) → police TSC
 function _btPolice(taille){ return taille >= 34 ? '4' : taille >= 26 ? '3' : '2'; }
-function btCommandesTexte(modele, decalageMm, largeurMm){
+// DG 09/12 : QR du reçu rapide plus petit (7 → 5 points/module : 36 → 26 mm).
+const BT_QR_RAPIDE_MODULE = 5;
+// DG 09/12 : « les reçus avec beaucoup d'achats ne s'impriment pas » : UNE
+// étiquette trop longue dépasse ce que l'imprimante accepte. Le reçu part en
+// PAGES de 100 mm au plus, coupées ENTRE deux lignes (jamais dans une ligne,
+// le QR ou le cadre PAYÉ), sur papier continu (GAP 0).
+const BT_PAGE_MM = 100;
+// Jusqu'à 130 mm : UNE étiquette, comme les reçus déjà sortis sur papier.
+const BT_PAGE_UNIQUE_MM = 130;
+const BT_MS_PAR_MM = 20;      // pause entre deux pages : 100 mm → 2 s
+
+function btPagesTexte(modele, decalageMm, largeurMm){
   const X0 = decalageMm * BT_PT_MM, LP = largeurMm * BT_PT_MM;   // en points
-  const L = [];
+  const blocs = [];          // { haut, bas, cmds: [[y, (yy) => 'commande']] }
+  let bloc = null;
+  const ouvrir = () => { bloc = { haut: Infinity, bas: 0, cmds: [] }; blocs.push(bloc); };
+  const poser = (yy, h, f) => { bloc.haut = Math.min(bloc.haut, yy); bloc.bas = Math.max(bloc.bas, yy + h); bloc.cmds.push([yy, f]); };
   let y = 4;
   const texte = (x, yy, pol, t, gras) => {
-    L.push('TEXT ' + (X0 + x) + ',' + yy + ',"' + pol + '",0,1,1,"' + _btCp1252(t) + '"');
-    if(gras) L.push('TEXT ' + (X0 + x + 1) + ',' + yy + ',"' + pol + '",0,1,1,"' + _btCp1252(t) + '"');
+    const s = _btCp1252(t), h = BT_POLICES[pol].h;
+    poser(yy, h, v => 'TEXT ' + (X0 + x) + ',' + v + ',"' + pol + '",0,1,1,"' + s + '"');
+    if(gras) poser(yy, h, v => 'TEXT ' + (X0 + x + 1) + ',' + v + ',"' + pol + '",0,1,1,"' + s + '"');
   };
   modele.ops.forEach(o => {
+    ouvrir();
     if(o.k === 'centre' || o.k === 'texte'){
       const pol = _btPolice(o.taille), P = BT_POLICES[pol], n = Math.floor(LP / P.l);
-      _btCouperCar(o.t, n).forEach(l => {
+      _btCouperCar(o.t, n).forEach((l, i) => {
+        if(i) ouvrir();                                   // un nom long peut se couper entre ses lignes
         const x = o.k === 'centre' ? Math.max(0, Math.floor((LP - l.length * P.l) / 2)) : 0;
         texte(x, y, pol, l, o.gras); y += P.h + (o.serre ? 4 : 6);
       });
@@ -406,23 +423,26 @@ function btCommandesTexte(modele, decalageMm, largeurMm){
       const pol = _btPolice(o.taille), P = BT_POLICES[pol], n = Math.floor(LP / P.l);
       const b = String(o.b), place = Math.max(4, n - b.length - 1);
       _btCouperCar(o.a, place).forEach((l, i) => {
+        if(i) ouvrir();
         texte(0, y, pol, l, o.gras);
         if(i === 0) texte(LP - b.length * P.l, y, pol, b, o.gras);
         y += P.h + (o.serre ? 4 : 6);
       });
     } else if(o.k === 'trait'){
-      y += 6; L.push('BAR ' + X0 + ',' + y + ',' + LP + ',2'); y += 10;
+      y += 6; const yb = y; poser(yb, 2, v => 'BAR ' + X0 + ',' + v + ',' + LP + ',2'); y += 10;
     } else if(o.k === 'statut'){
       const P = BT_POLICES['4'], lt = o.t.length * P.l + 32, bx = Math.floor((LP - lt) / 2);
       y += 6;
       texte(bx + 16, y + 6, '4', o.t, true);
-      L.push('REVERSE ' + (X0 + bx) + ',' + y + ',' + lt + ',' + (P.h + 12));   // texte blanc sur fond noir
+      const yr = y;                                                      // texte blanc sur fond noir
+      poser(yr, P.h + 12, v => 'REVERSE ' + (X0 + bx) + ',' + v + ',' + lt + ',' + (P.h + 12));
       y += P.h + 20;
     } else if(o.k === 'qr'){
       const P = BT_POLICES['3'];
       y += 10; texte(Math.floor((LP - 23 * P.l) / 2), y, '3', 'Votre carte de fidélité', true); y += P.h + 14;
-      const n = 41, cote = n * BT_QR_PT_MODULE;                       // lien court → version 6 (41 modules)
-      L.push('QRCODE ' + (X0 + Math.floor((LP - cote) / 2)) + ',' + y + ',L,' + BT_QR_PT_MODULE + ',A,0,"' + _btCp1252(o.data) + '"');
+      const n = 41, cote = n * BT_QR_RAPIDE_MODULE;                   // lien court → version 6 (41 modules)
+      const xq = X0 + Math.floor((LP - cote) / 2), d = _btCp1252(o.data), yq = y;
+      poser(yq, cote, v => 'QRCODE ' + xq + ',' + v + ',L,' + BT_QR_RAPIDE_MODULE + ',A,0,"' + d + '"');
       y += cote + 14;
       const P2 = BT_POLICES['2'];
       ['Scannez-le : vos points et vos bons', 'Présentez-le à la caisse'].forEach(l => {
@@ -430,10 +450,34 @@ function btCommandesTexte(modele, decalageMm, largeurMm){
       });
     }
   });
-  y += 40;
-  const hMm = Math.ceil(y / BT_PT_MM) + 2;
-  const tete = ['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CODEPAGE 1252', 'CLS'];
-  return _btOctets(tete.concat(L, ['PRINT 1,1', '']).join('\r\n'));
+  // Mise en pages : on remplit une page tant que le bloc suivant y tient en entier.
+  const pleins = blocs.filter(b => b.cmds.length), pages = [];
+  const total = Math.max(0, ...pleins.map(b => b.bas)) + 40;
+  const MAX = total <= BT_PAGE_UNIQUE_MM * BT_PT_MM ? Infinity : BT_PAGE_MM * BT_PT_MM;
+  let page = null;
+  pleins.forEach(b => {
+    if(!page || b.bas - page.debut > MAX){
+      page = { debut: page ? Math.max(0, b.haut - 4) : 0, blocs: [] };
+      pages.push(page);
+    }
+    page.blocs.push(b);
+  });
+  return pages.map((p, i) => {
+    const fin = i === pages.length - 1;
+    const bas = Math.max(...p.blocs.map(b => b.bas)) - p.debut;
+    const hMm = fin ? Math.ceil((bas + 40) / BT_PT_MM) + 2 : Math.ceil((bas + 4) / BT_PT_MM);
+    const cmds = [];
+    p.blocs.forEach(b => b.cmds.forEach(([yy, f]) => cmds.push(f(yy - p.debut))));
+    const tete = ['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CODEPAGE 1252', 'CLS'];
+    return { octets: _btOctets(tete.concat(cmds, ['PRINT 1,1', '']).join('\r\n')), hMm };
+  });
+}
+// Tout le reçu rapide d'un bloc d'octets (tests, mesure).
+function btCommandesTexte(modele, decalageMm, largeurMm){
+  const pages = btPagesTexte(modele, decalageMm, largeurMm);
+  const out = new Uint8Array(pages.reduce((s, p) => s + p.octets.length, 0));
+  let i = 0; pages.forEach(p => { out.set(p.octets, i); i += p.octets.length; });
+  return out;
 }
 
 // Bandes de lignes contenant de l'encre (octet ≠ 0xFF), fusionnées tant
@@ -506,9 +550,10 @@ async function btImprimerRecu(vente, connexion, opts){
     const tClient = Date.now();
     const modele = btRecuModele(vente, (typeof GP_CONFIG !== 'undefined' && GP_CONFIG) || {}, client);
     const rendu = opts.rendu || btModeRendu();
-    let octets;
+    let octets, pages = null;
     if(rendu === 'texte'){
-      octets = btCommandesTexte(modele, btDecalageMm(), BT_FORMATS[btLargeurPapier()].largeurMm);
+      pages = btPagesTexte(modele, btDecalageMm(), BT_FORMATS[btLargeurPapier()].largeurMm);
+      octets = { length: pages.reduce((s, p) => s + p.octets.length, 0) };
     } else {
       const { g, W, h } = await btDessinerRecu(modele);
       const px = g.getImageData(0, 0, W, h).data;
@@ -521,11 +566,18 @@ async function btImprimerRecu(vente, connexion, opts){
     const rebranche = !_btDevice.gatt.connected;
     if(rebranche) car = await _btBrancher(_btDevice);
     const tRe = Date.now();
-    await btEnvoyer(car, octets);
+    if(pages){
+      // Page par page : on laisse l'imprimante finir une page (≈ 50 mm/s,
+      // prudent) avant d'envoyer la suivante, pour ne pas saturer sa mémoire.
+      for(let i = 0; i < pages.length; i++){
+        await btEnvoyer(car, pages[i].octets);
+        if(i < pages.length - 1) await new Promise(r => setTimeout(r, pages[i].hMm * BT_MS_PAR_MM));
+      }
+    } else await btEnvoyer(car, octets);
     const tFin = Date.now();
     // Le temps de CHAQUE étape est affiché et gardé (réglage « 🖨️ Imprimante »).
     const msg = btTexteChrono({ clic: ch.clic, connecte: ch.connecte, deja: ch.deja, entree: tEntree, cx: tCx,
-      client: tClient, prep: tPrep, re: tRe, fin: tFin, rebranche, rendu, octets: octets.length, paquet: _btTaillePaquet });
+      client: tClient, prep: tPrep, re: tRe, fin: tFin, rebranche, rendu, octets: octets.length, paquet: _btTaillePaquet, pages: pages ? pages.length : 1 });
     btEcrire('prov_imp_dernier', new Date().toLocaleTimeString('fr-FR') + ' — ' + msg);
     notify(msg, '');
     return true;
@@ -551,7 +603,7 @@ function btTexteChrono(c){
   if(c.rebranche) etapes.push('reconnexion ' + s(c.re - c.prep));
   etapes.push('envoi ' + s(c.fin - c.re));
   return '✓ Reçu imprimé en ' + s(c.fin - c.clic) + ' s — ' + etapes.join(' · ') + ' s · '
-    + (c.rendu === 'texte' ? 'rapide' : 'image') + ' ' + Math.max(1, Math.round(c.octets / 1000)) + ' Ko, paquets de ' + c.paquet;
+    + (c.rendu === 'texte' ? 'rapide' : 'image') + (c.pages > 1 ? ' en ' + c.pages + ' pages' : '') + ' ' + Math.max(1, Math.round(c.octets / 1000)) + ' Ko, paquets de ' + c.paquet;
 }
 
 // Échec : on le DIT, avec « Réessayer » et l'accès au réglage.
