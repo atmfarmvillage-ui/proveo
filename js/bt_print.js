@@ -106,15 +106,14 @@ function btPreparer(){
 
 // Envoi par paquets : gros si le téléphone accepte, sinon plus petits.
 let _btTaillePaquet = 0;
-// 09/12 (DG : « le client est déjà parti ») : on essaie d'abord de GROS paquets
-// (509 = le maximum BLE quand Chrome a négocié un grand MTU), pause réduite
-// à 4 ms, et un paquet refusé EN COURS de route est retenté (3 fois) au lieu
-// de faire échouer tout le reçu.
-const BT_TAILLES_PAQUET = [509, 244, 180, 100, 20];
+// ⚠️ 09/12 : l'essai « paquets jusqu'à 509 o + pause 4 ms » a fait que PLUS
+// AUCUN reçu ne sortait (l'imprimante perd les octets envoyés trop vite).
+// Retour EXACT aux réglages validés sur papier : 180 → 100 → 20 o, pause 12 ms.
+// La vitesse se gagne en envoyant MOINS d'octets (mode ⚡ Rapide), pas plus vite.
 async function btEnvoyer(car, octets){
   const sansRep = !!car.properties.writeWithoutResponse;
-  const tailles = _btTaillePaquet ? [_btTaillePaquet] : BT_TAILLES_PAQUET;
-  let t = 0, i = 0, essais = 0;
+  const tailles = _btTaillePaquet ? [_btTaillePaquet] : [180, 100, 20];
+  let t = 0, i = 0;
   while(i < octets.length){
     const taille = tailles[t];
     const morceau = octets.slice(i, i + taille);
@@ -123,12 +122,11 @@ async function btEnvoyer(car, octets){
       else await car.writeValueWithResponse(morceau);
     }catch(e){
       if(!_btTaillePaquet && t < tailles.length - 1){ t++; continue; }
-      if(_btTaillePaquet && essais < 3){ essais++; await new Promise(r => setTimeout(r, 60)); continue; }
       throw e;
     }
     if(!_btTaillePaquet) _btTaillePaquet = taille;
-    i += taille; essais = 0;
-    if(sansRep) await new Promise(r => setTimeout(r, 4));
+    i += taille;
+    await new Promise(r => setTimeout(r, sansRep ? 12 : 0));
   }
 }
 
@@ -456,17 +454,13 @@ function btCommandesImage(px, W, h, decalageMm, trancheMm){
   for(let y0 = 0; y0 < h; y0 += pas){
     const hb = Math.min(pas, h - y0);                     // h est un multiple de 8 → hb aussi
     const hMm = trancheMm ? hb / BT_PT_MM : Math.ceil(hb / BT_PT_MM) + 2;
-    morceaux.push(_btOctets(['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS', ''].join('\r\n')));
-    // 09/12 : on n'envoie QUE les zones encrées (bandes de lignes, recadrées en
-    // largeur) : le blanc ne voyage plus. CLS a déjà blanchi l'étiquette.
-    _btBandesEncrees(data, lb, y0, hb).forEach(b => {
-      const larg = b.o1 - b.o0;
-      morceaux.push(_btOctets('BITMAP ' + (x0 + b.o0 * 8) + ',' + (b.y - y0) + ',' + larg + ',' + b.n + ',0,'));
-      const bloc = new Uint8Array(larg * b.n);
-      for(let r = 0; r < b.n; r++) bloc.set(data.subarray((b.y + r) * lb + b.o0, (b.y + r) * lb + b.o1), r * larg);
-      morceaux.push(bloc); morceaux.push(_btOctets('\r\n'));
-    });
-    morceaux.push(_btOctets('PRINT 1,1\r\n'));
+    // ⚠️ 09/12 : retour au BITMAP UNIQUE validé sur papier. L'envoi « bandes
+    // encrées seulement » (_btBandesEncrees, gardée pour un essai contrôlé)
+    // est parti en même temps que la panne : on ne le remet qu'après un test seul.
+    morceaux.push(_btOctets(['SIZE ' + BT_SIZE_MM + ' mm,' + hMm + ' mm', 'GAP 0 mm,0 mm', 'DIRECTION 1', 'REFERENCE 0,0', 'CLS',
+      'BITMAP ' + x0 + ',0,' + lb + ',' + hb + ',0,'].join('\r\n')));
+    morceaux.push(data.subarray(y0 * lb, (y0 + hb) * lb));
+    morceaux.push(_btOctets('\r\nPRINT 1,1\r\n'));
   }
   let n = 0; morceaux.forEach(m => n += m.length);
   const out = new Uint8Array(n); let o = 0;
