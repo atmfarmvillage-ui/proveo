@@ -2432,7 +2432,7 @@ async function renderVentes(){
       <td style="display:flex;gap:4px;flex-wrap:wrap">
         ${v.statut_paiement!=='paye'?`<button class="btn btn-g btn-sm" onclick="ouvrirPaiementVente('${v.id}')" title="Encaisser un paiement" style="padding:4px 7px">💳</button>`:''}
         <button class="btn btn-out btn-sm" onclick="envoyerWAVente('${v.id}')" title="WhatsApp" style="color:#25D366;border-color:rgba(37,211,102,.3);padding:4px 7px">📲</button>
-        <button class="btn btn-print btn-sm" onclick="imprimerVente('${encodeURIComponent(JSON.stringify(v))}')">🖨️</button>
+        <button class="btn btn-print btn-sm" onclick="imprimerVente('${encodeURIComponent(JSON.stringify(v)).replace(/'/g, '%27')}')">🖨️</button>
         ${(typeof canModify==='function' ? canModify(v) : GP_ROLE==='admin')?`
           <button class="btn btn-out btn-sm" onclick="ouvrirModifierVente('${v.id}')" title="${GP_ROLE==='admin'?'Modifier':'Modifier — pendant 24 h après ta saisie'}" style="padding:4px 7px">✏️</button>
           <button class="btn btn-red btn-sm" onclick="supprimerVente('${v.id}')" title="${GP_ROLE==='admin'?'Supprimer':'Supprimer — pendant 24 h après ta saisie'}" style="padding:4px 7px">✕</button>
