@@ -2616,16 +2616,60 @@ async function deleteDep(id){
     return;
   }
   if(!confirm(`Supprimer la dépense « ${d.description||''} » (${fmt(d.montant)} F) ?\n\n💰 Si elle avait sorti du cash, l'argent sera rendu à la caisse.`))return;
-  // Rendre l'argent : retrouver et supprimer le mouvement caisse lié (sortie 'depense')
+  // Rendre l'argent AVANT d'effacer la dépense. Le 08/12/2026, l'effacement de la
+  // sortie a échoué sans rien dire (erreur avalée, refus RLS muet = 0 ligne et
+  // pas d'erreur) : la dépense est partie, ses 10 000 F sont restés sortis du
+  // tiroir, et l'écran disait « caisse ajustée ✓ ». Désormais : on retrouve la
+  // sortie par son LIEN (depense_id), on VÉRIFIE qu'elle est effacée, et sinon
+  // la dépense reste en place avec la raison affichée.
+  const r = await _depRendreArgent(d);
+  if(!r.ok){ notify(r.raison,'r'); try{ alert('⚠️ '+r.raison); }catch(_){} return; }
+  const del = await SB.from('gp_depenses').delete().eq('id',id).select('id');
+  if(del.error || !(del.data||[]).length){
+    // L'argent est revenu mais la dépense n'a pas pu partir : on la remet « à
+    // débiter », le rattrapage ressortira l'argent — jamais une dépense sans sortie.
+    if(r.rendu) { try{ await SB.from('gp_depenses').update({caisse_debitee:false}).eq('id',id); }catch(_){} }
+    notify('La dépense n\'a pas pu être supprimée'+(del.error?' ('+del.error.message+')':' — ton compte n\'en a pas le droit, demande à l\'admin')+'.','r');
+    await renderDep(); return;
+  }
+  await renderDep();
+  notify(r.rendu ? `Dépense supprimée — ${fmt(r.rendu)} F rendus à la caisse ✓` : 'Dépense supprimée (elle n\'avait rien sorti de la caisse) ✓','gold');
+}
+
+// Retrouve et efface la (les) sortie(s) de caisse d'une dépense.
+// Rend { ok, rendu, raison }. Ne lève jamais : la raison est toujours dite.
+async function _depRendreArgent(d){
   try{
-    const{data:mvts}=await SB.from('gp_mouvements_caisse').select('id')
-      .eq('admin_id',GP_ADMIN_ID).eq('type','sortie').eq('categorie','depense')
-      .eq('montant',d.montant).eq('date_mouvement',d.date)
-      .eq('description',`Dépense : ${d.description}`).limit(1);
-    if(mvts&&mvts.length){ await SB.from('gp_mouvements_caisse').delete().eq('id',mvts[0].id); }
-  }catch(e){}
-  await SB.from('gp_depenses').delete().eq('id',id);
-  renderDep();notify('Dépense supprimée — caisse ajustée ✓','r');
+    // 1. Par le lien direct (toute dépense enregistrée depuis le 23/09/2026).
+    let{data:mvts,error:e1}=await SB.from('gp_mouvements_caisse').select('id,montant')
+      .eq('admin_id',d.admin_id||GP_ADMIN_ID).eq('depense_id',d.id);
+    if(e1) return {ok:false, raison:'Impossible de lire la caisse ('+e1.message+') — la dépense n\'est pas supprimée.'};
+    // 2. Anciennes sorties, d'avant le lien : par texte + montant + date, et SEULEMENT
+    //    parmi celles qui n'appartiennent à aucune autre dépense.
+    if(!mvts || !mvts.length){
+      const r2=await SB.from('gp_mouvements_caisse').select('id,montant')
+        .eq('admin_id',d.admin_id||GP_ADMIN_ID).eq('type','sortie').eq('categorie','depense')
+        .is('depense_id',null).eq('montant',d.montant).eq('date_mouvement',d.date)
+        .eq('description',`Dépense : ${d.description}`).limit(1);
+      if(r2.error) return {ok:false, raison:'Impossible de lire la caisse ('+r2.error.message+') — la dépense n\'est pas supprimée.'};
+      mvts=r2.data||[];
+    }
+    if(!mvts.length){
+      // Débitée selon le drapeau mais aucune sortie trouvée : on ne sait pas où est
+      // l'argent — on refuse plutôt que de deviner.
+      if(d.caisse_debitee===true)
+        return {ok:false, raison:'Cette dépense est marquée « sortie de caisse » mais sa sortie est introuvable. Rien n\'est supprimé — demande à l\'admin de vérifier la caisse.'};
+      return {ok:true, rendu:0};
+    }
+    const ids=mvts.map(m=>m.id);
+    const{data:eff,error:e3}=await SB.from('gp_mouvements_caisse').delete().in('id',ids).select('id');
+    if(e3) return {ok:false, raison:'L\'argent n\'a pas pu être rendu à la caisse ('+e3.message+') — la dépense n\'est pas supprimée.'};
+    if((eff||[]).length!==ids.length)
+      return {ok:false, raison:'Ton compte ne peut pas rendre l\'argent à la caisse — la dépense n\'est pas supprimée. Demande à l\'admin.'};
+    return {ok:true, rendu: mvts.reduce((s,m)=>s+Number(m.montant||0),0)};
+  }catch(e){
+    return {ok:false, raison:'Erreur pendant la suppression ('+((e&&e.message)||e)+') — la dépense n\'est pas supprimée.'};
+  }
 }
 
 function mettreAJourLigneVente(){} // stub — mise à jour manuelle uniquement
