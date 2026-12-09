@@ -398,8 +398,8 @@ const ROLES_CLOTURE = ['secretaire', 'gerant'];
 async function etatClotures(env, adminId) {
   const jour = aujourdhui();
   const [caisses, clotures] = await Promise.all([
-    sb(env, `gp_caisses?admin_id=eq.${adminId}&type=eq.physique&select=id,nom,point_vente,actif`).catch(() => []),
-    sb(env, `gp_clotures?admin_id=eq.${adminId}&date=eq.${jour}&select=caisse_id,ecart,cash_compte,valide_par_nom`).catch(() => []),
+    sb(env, `gp_caisses?admin_id=eq.${adminId}&type=in.(physique,mobile_money)&select=id,nom,point_vente,actif,type`).catch(() => []),
+    sb(env, `gp_clotures?admin_id=eq.${adminId}&date=eq.${jour}&select=caisse_id,ecart,cash_compte,valide_par_nom,note`).catch(() => []),
   ]);
   // Une caisse désactivée ne doit plus être réclamée : sinon le rappel du soir
   // finit par citer des caisses fermées, et on cesse de le lire.
@@ -437,7 +437,7 @@ async function rapportClotureRappel(env, adminId) {
     '',
     'Votre caisse n\'est pas encore clôturée pour aujourd\'hui.',
     '',
-    'Ouvrez « Bilan journalier », comptez le cash du tiroir et saisissez le montant. Deux minutes suffisent.',
+    'Ouvrez « Bilan journalier » : comptez le tiroir, lisez le solde MIX BY YAS sur le téléphone, et saisissez les deux. Deux minutes suffisent.',
   ];
   return {
     ...base,
@@ -483,6 +483,7 @@ async function rapportClotureBilan(env, adminId) {
     ecarts.slice(0, 8).forEach((c) => {
       const e = Math.round(Number(c.cloture.ecart || 0));
       l.push(`   • ${c.nom} — ${e > 0 ? '+' : ''}${fmt(e)} F (${c.cloture.valide_par_nom || '?'})`);
+      if (c.cloture.note) l.push(`     « ${String(c.cloture.note).slice(0, 120)} »`);
     });
     l.push('');
   }
