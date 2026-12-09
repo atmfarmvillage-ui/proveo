@@ -2206,7 +2206,8 @@ async function imprimerDepuisDashboard(venteId){
     recu_imprime: true,
     recu_imprime_at: new Date().toISOString()
   }).eq('id', venteId);
-  notify('Reçu envoyé à l\'impression ✓', 'gold');
+  // Bluetooth : on GARDE le message chronométré de l'imprimante (DG 09/12).
+  if(!cxBt) notify('Reçu envoyé à l\'impression ✓', 'gold');
   // Re-render dashboard pour refléter
   if(typeof renderDashboard === 'function') setTimeout(renderDashboard, 1500);
 }
