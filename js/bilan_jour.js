@@ -152,11 +152,13 @@ async function renderBilanJour(){
     : '<div style="color:var(--textm);font-size:12px">Aucune dépense ce jour.</div>';
 
   // ── Réconciliation : attendu = SOLDE CUMULÉ de la caisse ──
-  const cashAttendu = caisse ? soldeCaisseCumul(caisse, MALL, date) : 0;
-  window._bj_cashAttendu=cashAttendu;
-  window._bj_cloture={date, pdv:pdvSel, caisseId:selectedId, caisseNom:caisse?.nom||'', attendu:cashAttendu};
+  // La clôture porte sur TOUTES les caisses du point de vente (tiroir + MIX BY YAS
+  // + banque) : le 08/12/2026, l'écart le plus gros était sur YAS, que l'ancienne
+  // clôture refusait de vérifier (« on ne compte pas des billets sur un compte »).
+  const cloLignes = bjClotureLignes(caisses, MALL, date, pdvSel);
+  window._bj_clo = { date, pdv:pdvSel, lignes:cloLignes.map(l=>({id:l.caisse.id, nom:l.caisse.nom, type:l.caisse.type, attendu:l.attendu, obligatoire:l.obligatoire})) };
 
-  const sansCaisse = !caisse;
+  const sansCaisse = !cloLignes.length;
   document.getElementById('bj-bilan').innerHTML=`
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:14px">
       <div style="background:rgba(22,163,74,.08);border:1px solid rgba(22,163,74,.3);border-radius:10px;padding:12px">
@@ -192,22 +194,12 @@ async function renderBilanJour(){
 
     <!-- CLÔTURE DE CAISSE -->
     <div style="background:var(--card2);border:2px solid var(--gold);border-radius:12px;padding:16px">
-      <div style="font-size:13px;font-weight:700;color:var(--gold);margin-bottom:4px">🧮 Clôture de caisse — ${caisse?caisse.nom:'(aucune caisse)'} · ${pdvSel}</div>
-      <div style="font-size:10px;color:var(--textm);margin-bottom:10px">Compte tout le cash présent dans le tiroir, puis valide. L'écart est enregistré.</div>
-      ${sansCaisse?'<div style="color:var(--red);font-size:12px">Aucune caisse pour ce point de vente.</div>':(caisse&&caisse.type!=='physique'?`
-      <div style="font-size:12px;color:var(--textm)">🏦 <b>${caisse.nom}</b> n'est pas un tiroir : on ne compte pas des billets sur un compte bancaire ou mobile money.<br>
-      Solde suivi : <b style="color:var(--g6)">${fmt(cashAttendu)} F</b>. Le rapprochement se fait avec le relevé de l'établissement, pas par comptage.</div>`:`
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;align-items:end">
-        <div><label style="font-size:11px;color:var(--textm);display:block;margin-bottom:4px">Solde théorique (tiroir)</label>
-          <div style="font-size:18px;font-weight:700;color:var(--g6);padding:8px 10px;background:rgba(0,0,0,.15);border-radius:8px">${fmt(cashAttendu)} F</div></div>
-        <div><label style="font-size:11px;color:var(--textm);display:block;margin-bottom:4px">💵 Cash compté (F)</label>
-          <input type="number" id="bj-cash-compte" placeholder="0" oninput="bjCalcEcart()" style="font-size:18px;font-weight:700;padding:8px 10px;width:100%;border:2px solid var(--gold);border-radius:8px;background:rgba(232,197,71,.05);color:var(--gold)"></div>
-        <div><label style="font-size:11px;color:var(--textm);display:block;margin-bottom:4px">Écart</label>
-          <div id="bj-ecart" style="font-size:18px;font-weight:700;padding:8px 10px;border-radius:8px;text-align:center;background:rgba(255,255,255,.05);color:var(--textm)">—</div></div>
-      </div>
-      <input type="text" id="bj-cloture-note" placeholder="Note (optionnel, ex: explication de l'écart)" style="width:100%;margin-top:10px;font-size:12px">
-      <button class="btn btn-g" style="width:100%;justify-content:center;margin-top:10px" onclick="saveCloture()">✅ Valider la clôture du jour</button>
-      `)}
+      <div style="font-size:13px;font-weight:700;color:var(--gold);margin-bottom:4px">🧮 Clôture du soir — toutes les caisses · ${pdvSel}</div>
+      <div style="font-size:10px;color:var(--textm);margin-bottom:10px">Pour chaque caisse, écris ce qu'il y a VRAIMENT : les billets du tiroir, le solde lu sur le téléphone pour MIX BY YAS. S'il y a un écart, les opérations du jour s'affichent : cherche ce soir, pendant que tu te souviens.</div>
+      ${sansCaisse?'<div style="color:var(--red);font-size:12px">Aucune caisse pour ce point de vente.</div>':`
+      ${cloLignes.map(l=>bjClotureLigneHtml(l)).join('')}
+      <button class="btn btn-g" id="bj-clo-btn" style="width:100%;justify-content:center;margin-top:12px" onclick="saveCloture()">✅ Valider la clôture du jour</button>
+      `}
     </div>
 
     ${Mday.length?`<div class="card-title" style="font-size:12px;color:var(--textm);margin-top:14px">📋 Mouvements de caisse du jour</div>
@@ -220,50 +212,236 @@ async function renderBilanJour(){
   `;
 
   // Si déjà clôturée ce jour, pré-remplir
-  const{data:dejaC}=await SB.from('gp_clotures').select('*').eq('admin_id',GP_ADMIN_ID).eq('date',date).eq('caisse_id',selectedId).maybeSingle();
-  if(dejaC){
-    const inp=document.getElementById('bj-cash-compte'); if(inp){inp.value=dejaC.cash_compte; bjCalcEcart();}
-    const noteEl=document.getElementById('bj-cloture-note'); if(noteEl&&dejaC.note)noteEl.value=dejaC.note;
+  if(cloLignes.length){
+    const{data:dejaC}=await SB.from('gp_clotures').select('*').eq('admin_id',GP_ADMIN_ID).eq('date',date)
+      .in('caisse_id',cloLignes.map(l=>l.caisse.id));
+    (dejaC||[]).forEach(c=>{
+      const inp=document.getElementById('bj-clo-reel-'+c.caisse_id); if(inp) inp.value=c.cash_compte;
+      const n=document.getElementById('bj-clo-note-'+c.caisse_id); if(n && c.note) n.value=c.note;
+      bjCalcEcart(c.caisse_id);
+    });
   }
 
   renderClotures();
 }
 
-// Calcule l'écart cash compté − attendu cumulé
-function bjCalcEcart(){
-  const compte=+document.getElementById('bj-cash-compte')?.value||0;
-  const attendu=+window._bj_cashAttendu||0;
-  const ecart=compte-attendu;
-  const el=document.getElementById('bj-ecart');
-  if(!el)return;
-  if(!document.getElementById('bj-cash-compte')?.value){ el.textContent='—'; el.style.color='var(--textm)'; el.style.background='rgba(255,255,255,.05)'; return; }
-  if(Math.abs(ecart)<1){ el.innerHTML='✅ OK'; el.style.color='var(--green)'; el.style.background='rgba(22,163,74,.15)'; }
-  else if(ecart>0){ el.innerHTML=`+${fmt(ecart)} F`; el.style.color='var(--gold)'; el.style.background='rgba(232,197,71,.15)'; }
-  else { el.innerHTML=`${fmt(ecart)} F`; el.style.color='var(--red)'; el.style.background='rgba(239,68,68,.15)'; }
+// ── CLÔTURE DU SOIR : toutes les caisses du point de vente ──────────────
+// Une ligne par caisse : ce que dit Provéo, ce qu'il y a vraiment, l'écart, et
+// — dès qu'il y a un écart — les opérations du jour de CETTE caisse, pour
+// chercher le soir même. Fonction PURE (testable sans écran).
+function bjClotureLignes(caisses, mvts, date, pdv){
+  const ordre={physique:0, mobile_money:1, banque:2};
+  return (caisses||[])
+    .filter(c=>(c.point_vente||'Production')===pdv)
+    .sort((a,b)=>(ordre[a.type]??3)-(ordre[b.type]??3) || String(a.nom).localeCompare(String(b.nom)))
+    .map(c=>({
+      caisse:c,
+      attendu:Math.round(soldeCaisseCumul(c, mvts, date)),
+      // La banque se rapproche au relevé, souvent pas le soir même : facultative.
+      obligatoire:c.type!=='banque',
+      mvtsJour:(mvts||[]).filter(m=>m.date_mouvement===date && (m.caisse_id===c.id || m.caisse_dest_id===c.id))
+        .sort((a,b)=>String(a.created_at||'').localeCompare(String(b.created_at||'')))
+    }));
 }
 
-// Enregistre (ou met à jour) la clôture du jour pour la caisse sélectionnée
+// Effet d'un mouvement sur UNE caisse (même règle que soldeCaisseCumul).
+function bjEffetMvt(m, caisseId){
+  const v=Number(m.montant||0);
+  if(m.type==='transfert'){ if(m.statut_transfert==='refuse') return 0; return m.caisse_dest_id===caisseId ? v : -v; }
+  if(m.type==='sortie') return -v;
+  return v; // entrée, ajustement (déjà signé)
+}
+
+// Ce qu'on demande d'écrire, selon la nature de la caisse.
+function bjLibelleReel(type){
+  return type==='mobile_money' ? '📱 Solde lu sur le téléphone'
+       : type==='banque'       ? '🏦 Solde du relevé (facultatif)'
+       :                         '💵 Billets comptés';
+}
+
+// Une clôture est-elle complète ? Rend la liste des problèmes (vide = OK).
+// saisies : { caisseId: {reel:'', note:''} }
+function bjVerifierCloture(lignes, saisies){
+  const pb=[];
+  (lignes||[]).forEach(l=>{
+    const s=(saisies||{})[l.id]||{};
+    const vide = s.reel===undefined || s.reel===null || String(s.reel).trim()==='';
+    if(vide){ if(l.obligatoire) pb.push({id:l.id, champ:'reel', msg:`${l.nom} : écris le montant réel`}); return; }
+    const reel=Number(s.reel);
+    if(!isFinite(reel)){ pb.push({id:l.id, champ:'reel', msg:`${l.nom} : montant illisible`}); return; }
+    const ecart=Math.round(reel-Number(l.attendu||0));
+    if(Math.abs(ecart)>=1 && !String(s.note||'').trim())
+      pb.push({id:l.id, champ:'note', msg:`${l.nom} : écart de ${ecart>0?'+':''}${fmt(ecart)} F — écris ce que tu as trouvé (ou « pas trouvé »)`});
+  });
+  return pb;
+}
+
+function bjClotureLigneHtml(l){
+  const c=l.caisse, id=c.id;
+  const icone=(typeof iconeCaisse==='function')?iconeCaisse(c.type):'💵';
+  const esc=s=>String(s??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  let solde=0;
+  const mv=l.mvtsJour.length
+    ? `<table class="tbl" style="font-size:10px;margin-top:6px"><thead><tr><th>Heure</th><th>Opération</th><th class="num">Effet</th><th class="num">Solde après</th></tr></thead><tbody>
+       ${(()=>{ solde=l.attendu-l.mvtsJour.reduce((s,m)=>s+bjEffetMvt(m,id),0);
+         return l.mvtsJour.map(m=>{ const e=bjEffetMvt(m,id); solde+=e;
+           return `<tr><td style="font-family:'DM Mono',monospace">${esc((m.created_at||'').slice(11,16))}</td>
+             <td>${esc(m.description||m.categorie||m.type)}</td>
+             <td class="num" style="color:${e>=0?'var(--green)':'var(--red)'}">${e>=0?'+':''}${fmt(e)}</td>
+             <td class="num">${fmt(solde)}</td></tr>`; }).join(''); })()}
+       </tbody></table>`
+    : '<div style="font-size:11px;color:var(--textm);margin-top:6px">Aucune opération saisie aujourd\'hui sur cette caisse — un oubli de saisie ?</div>';
+  return `<div class="bj-clo-ligne" style="border:1px solid rgba(0,0,0,.12);border-radius:10px;padding:10px;margin-bottom:8px">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end">
+      <div style="font-weight:700;font-size:13px">${icone} ${esc(c.nom)}</div>
+      <div><label style="font-size:10px;color:var(--textm);display:block">Provéo dit</label>
+        <div style="font-size:16px;font-weight:700;color:var(--g6)">${fmt(l.attendu)} F</div></div>
+      <div><label style="font-size:10px;color:var(--textm);display:block">${bjLibelleReel(c.type)}</label>
+        <input type="number" id="bj-clo-reel-${id}" placeholder="0" oninput="bjCalcEcart('${id}')" style="font-size:16px;font-weight:700;padding:6px 8px;width:100%;border:2px solid var(--gold);border-radius:8px"></div>
+      <div><label style="font-size:10px;color:var(--textm);display:block">Écart</label>
+        <div id="bj-clo-ecart-${id}" style="font-size:16px;font-weight:700;padding:6px 8px;border-radius:8px;text-align:center;color:var(--textm)">—</div></div>
+    </div>
+    <div id="bj-clo-detail-${id}" style="display:none;margin-top:8px">
+      <input type="text" id="bj-clo-note-${id}" placeholder="Qu'as-tu trouvé ? (ex : paiement YAS de M. X non saisi) — obligatoire" style="width:100%;font-size:12px">
+      <div style="font-size:11px;font-weight:700;margin-top:8px">📋 Opérations du jour sur ${esc(c.nom)}</div>
+      ${mv}
+    </div>
+  </div>`;
+}
+
+// Écart d'une ligne, recalculé à chaque frappe ; ouvre l'enquête s'il y en a un.
+function bjCalcEcart(caisseId){
+  const l=(window._bj_clo?.lignes||[]).find(x=>x.id===caisseId);
+  const inp=document.getElementById('bj-clo-reel-'+caisseId);
+  const el=document.getElementById('bj-clo-ecart-'+caisseId);
+  const det=document.getElementById('bj-clo-detail-'+caisseId);
+  if(!l||!inp||!el) return;
+  if(inp.value===''){ el.textContent='—'; el.style.color='var(--textm)'; el.style.background=''; if(det) det.style.display='none'; return; }
+  const ecart=Math.round(Number(inp.value)-l.attendu);
+  if(Math.abs(ecart)<1){ el.innerHTML='✅ Juste'; el.style.color='var(--green)'; el.style.background='rgba(22,163,74,.15)'; if(det) det.style.display='none'; }
+  else {
+    el.innerHTML=`${ecart>0?'+':''}${fmt(ecart)} F`;
+    el.style.color=ecart>0?'var(--gold)':'var(--red)';
+    el.style.background=ecart>0?'rgba(232,197,71,.15)':'rgba(239,68,68,.15)';
+    if(det) det.style.display='block';
+  }
+}
+
+// Enregistre la clôture de TOUTES les caisses du point de vente, en une fois.
+let _bjCloEnCours=false;
 async function saveCloture(){
-  const info=window._bj_cloture||{};
-  if(!info.caisseId){ notify('Aucune caisse sélectionnée','r'); return; }
-  const inp=document.getElementById('bj-cash-compte');
-  if(!inp||inp.value===''){ notify('Entre le cash compté','r'); return; }
-  const compte=+inp.value||0;
-  const ecart=compte-Number(info.attendu||0);
-  const note=document.getElementById('bj-cloture-note')?.value.trim()||null;
-  const payload={
-    admin_id:GP_ADMIN_ID, date:info.date, point_vente:info.pdv,
-    caisse_id:info.caisseId, caisse_nom:info.caisseNom,
-    cash_attendu:info.attendu, cash_compte:compte, ecart, note,
-    valide_par:GP_USER?.id, valide_par_nom:GP_USER?.email?.split('@')[0]
-  };
-  const{data:exist}=await SB.from('gp_clotures').select('id').eq('admin_id',GP_ADMIN_ID).eq('date',info.date).eq('caisse_id',info.caisseId).maybeSingle();
-  let error;
-  if(exist){ ({error}=await SB.from('gp_clotures').update(payload).eq('id',exist.id)); }
-  else { ({error}=await SB.from('gp_clotures').insert(payload)); }
-  if(error){ notify('Erreur: '+error.message,'r'); return; }
-  notify(`Clôture enregistrée ✓${Math.abs(ecart)>=1?` · écart ${fmt(ecart)} F`:' · caisse juste'}`,'gold');
-  renderClotures();
+  if(_bjCloEnCours) return;
+  const info=window._bj_clo||{};
+  const lignes=info.lignes||[];
+  if(!lignes.length){ notify('Aucune caisse à clôturer','r'); return; }
+  const saisies={};
+  lignes.forEach(l=>{ saisies[l.id]={ reel:document.getElementById('bj-clo-reel-'+l.id)?.value, note:document.getElementById('bj-clo-note-'+l.id)?.value }; });
+  // Champs manquants en rouge, tous à la fois (jamais un message par clic).
+  lignes.forEach(l=>{ ['reel','note'].forEach(k=>{ const e=document.getElementById(`bj-clo-${k}-${l.id}`); if(e) e.style.outline=''; }); });
+  const pb=bjVerifierCloture(lignes, saisies);
+  if(pb.length){
+    pb.forEach(p=>{ const e=document.getElementById(`bj-clo-${p.champ}-${p.id}`); if(e) e.style.outline='3px solid var(--red)'; });
+    notify(pb.map(p=>p.msg).join(' · '),'r');
+    return;
+  }
+  _bjCloEnCours=true;
+  const btn=document.getElementById('bj-clo-btn'); if(btn) btn.disabled=true;
+  try{
+    const{data:exist,error:e0}=await SB.from('gp_clotures').select('id,caisse_id').eq('admin_id',GP_ADMIN_ID).eq('date',info.date)
+      .in('caisse_id',lignes.map(l=>l.id));
+    if(e0) throw e0;
+    const dejaParCaisse={}; (exist||[]).forEach(x=>{ dejaParCaisse[x.caisse_id]=x.id; });
+    const res=[];
+    for(const l of lignes){
+      const s=saisies[l.id];
+      if(s.reel===undefined || String(s.reel).trim()==='') continue; // banque laissée vide
+      const reel=Math.round(Number(s.reel));
+      const ecart=Math.round(reel-l.attendu);
+      const payload={
+        admin_id:GP_ADMIN_ID, date:info.date, point_vente:info.pdv,
+        caisse_id:l.id, caisse_nom:l.nom,
+        cash_attendu:l.attendu, cash_compte:reel, ecart, note:String(s.note||'').trim()||null,
+        valide_par:GP_USER?.id, valide_par_nom:GP_USER?.email?.split('@')[0]
+      };
+      const r = dejaParCaisse[l.id]
+        ? await SB.from('gp_clotures').update(payload).eq('id',dejaParCaisse[l.id]).select('id')
+        : await SB.from('gp_clotures').insert(payload).select('id');
+      if(r.error) throw new Error(l.nom+' : '+r.error.message);
+      if(!(r.data||[]).length) throw new Error(l.nom+' : enregistrement refusé (droits)');
+      res.push({nom:l.nom, ecart});
+    }
+    const ec=res.filter(x=>Math.abs(x.ecart)>=1);
+    notify(ec.length
+      ? `Clôture enregistrée · écart : ${ec.map(x=>`${x.nom} ${x.ecart>0?'+':''}${fmt(x.ecart)} F`).join(', ')} — le DG est prévenu ce soir`
+      : `Clôture enregistrée ✓ · ${res.length} caisse(s) justes`, ec.length?'r':'gold');
+    renderClotures();
+  }catch(e){
+    notify('Clôture NON enregistrée : '+((e&&e.message)||e),'r');
+  }finally{
+    _bjCloEnCours=false; if(btn) btn.disabled=false;
+  }
+}
+
+// ── ACCEPTER UN ÉCART (admin) ─────────────────────────────────────────
+// Met la caisse au niveau du réel compté, par un ajustement daté du jour de la
+// clôture. Seulement sur la DERNIÈRE clôture de la caisse et s'il n'y a eu aucun
+// recalage depuis : accepter deux clôtures successives compterait l'écart deux
+// fois (l'écart d'hier est encore dans le solde attendu d'aujourd'hui).
+// Pure : quelle action proposer pour chaque clôture.
+function bjEtatAcceptation(clotures, ajustements){
+  const derniere={};
+  (clotures||[]).forEach(c=>{ const d=derniere[c.caisse_id]; if(!d || c.date>d.date) derniere[c.caisse_id]=c; });
+  const etat={};
+  (clotures||[]).forEach(c=>{
+    if(Math.abs(Number(c.ecart||0))<1){ etat[c.id]='juste'; return; }
+    const aj=(ajustements||[]).filter(a=>a.caisse_id===c.caisse_id);
+    if(aj.some(a=>String(a.description||'').includes(`[clôture ${c.id}]`))){ etat[c.id]='acceptee'; return; }
+    // Recalée DEPUIS la clôture : on compare les heures de saisie, pas les dates
+    // (un recalage fait le matin du même jour précède la clôture du soir).
+    if(aj.some(a=> c.created_at && a.created_at ? a.created_at>c.created_at : a.date_mouvement>c.date)){ etat[c.id]='recalee'; return; }
+    etat[c.id] = derniere[c.caisse_id]?.id===c.id ? 'a_accepter' : 'ancienne';
+  });
+  return etat;
+}
+
+let _bjAccEnCours=false;
+async function accepterEcartCloture(cloId){
+  if(GP_ROLE!=='admin'){ notify('Seul l\'admin accepte un écart','r'); return; }
+  if(_bjAccEnCours) return; _bjAccEnCours=true;
+  try{
+    const{data:c,error:e1}=await SB.from('gp_clotures').select('*').eq('id',cloId).eq('admin_id',GP_ADMIN_ID).maybeSingle();
+    if(e1||!c) throw new Error(e1?.message||'clôture introuvable');
+    const{data:cs,error:e2}=await SB.from('gp_caisses').select('*').eq('id',c.caisse_id).eq('admin_id',GP_ADMIN_ID).maybeSingle();
+    if(e2||!cs) throw new Error(e2?.message||'caisse introuvable');
+    const M=await _fetchAllMvtsCaisse(q=>q.or(`caisse_id.eq.${cs.id},caisse_dest_id.eq.${cs.id}`));
+    const{data:autres}=await SB.from('gp_clotures').select('*').eq('admin_id',GP_ADMIN_ID).eq('caisse_id',cs.id);
+    const aj=M.filter(m=>m.type==='ajustement' && m.caisse_id===cs.id);
+    const etat=bjEtatAcceptation(autres||[c], aj)[c.id];
+    if(etat!=='a_accepter'){
+      notify({acceptee:'Écart déjà accepté.', recalee:'La caisse a déjà été recalée depuis cette clôture.', ancienne:'Une clôture plus récente existe : accepte la dernière.', juste:'Pas d\'écart sur cette clôture.'}[etat]||'Rien à accepter.','r');
+      return;
+    }
+    // Recalculer MAINTENANT : une opération saisie après la clôture pour ce jour
+    // change le solde attendu, donc l'écart.
+    const attenduNow=Math.round(soldeCaisseCumul(cs, M, c.date));
+    const ecart=Math.round(Number(c.cash_compte)-attenduNow);
+    if(Math.abs(ecart)<1){ notify('La caisse est déjà juste pour ce jour (une saisie a comblé l\'écart).','gold'); renderClotures(); return; }
+    const change = ecart!==Math.round(Number(c.ecart||0));
+    if(!confirm(`Accepter l'écart de ${cs.nom} du ${c.date} ?\n\nProvéo : ${fmt(attenduNow)} F → réel : ${fmt(c.cash_compte)} F\nÉcart : ${ecart>0?'+':''}${fmt(ecart)} F${change?`\n(il était de ${fmt(c.ecart)} F à la clôture : des opérations ont été saisies depuis)`:''}\nExplication : ${c.note||'—'}\n\nLa caisse sera mise au niveau du réel.`)) return;
+    const qui=GP_USER?.email?.split('@')[0]||'admin';
+    const{data:ins,error:e3}=await SB.from('gp_mouvements_caisse').insert({
+      admin_id:GP_ADMIN_ID, caisse_id:cs.id, type:'ajustement', categorie:'inventaire',
+      montant:ecart, date_mouvement:c.date,
+      description:`Mise à jour par inventaire : ${fmt(attenduNow)} → ${fmt(c.cash_compte)} F (écart ${ecart>0?'+':''}${fmt(ecart)}). Motif : écart de clôture accepté par ${qui} — ${c.note||'sans explication'} [clôture ${c.id}]`,
+      enregistre_par:GP_USER?.id, enregistre_par_nom:qui
+    }).select('id');
+    if(e3) throw e3;
+    if(!(ins||[]).length) throw new Error('ajustement refusé (droits)');
+    notify(`Écart accepté : ${cs.nom} est au niveau du réel ✓`,'gold');
+    renderClotures();
+  }catch(e){
+    notify('Écart NON accepté : '+((e&&e.message)||e),'r');
+  }finally{ _bjAccEnCours=false; }
 }
 
 // Historique des clôtures (RLS : secrétaire = les siennes ; admin = toutes → vue des écarts)
@@ -274,17 +452,42 @@ async function renderClotures(){
   const{data}=await SB.from('gp_clotures').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false}).limit(40);
   const C=data||[];
   if(!C.length){ el.innerHTML='<div style="color:var(--textm);font-size:12px">Aucune clôture enregistrée.</div>'; return; }
+  const admin=GP_ROLE==='admin';
+  const esc=s=>String(s??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+  // L'état d'acceptation se juge sur l'historique COMPLET de chaque caisse (la
+  // dernière clôture peut être hors des 40 affichées pour une autre caisse).
+  let etat={};
+  if(admin){
+    try{
+      const ids=[...new Set(C.map(c=>c.caisse_id).filter(Boolean))];
+      const [{data:toutes},aj]=await Promise.all([
+        SB.from('gp_clotures').select('*').eq('admin_id',GP_ADMIN_ID).in('caisse_id',ids),
+        _fetchAllMvtsCaisse(q=>q.eq('type','ajustement').in('caisse_id',ids))
+      ]);
+      etat=bjEtatAcceptation(toutes||C, aj||[]);
+    }catch(_){ etat={}; }
+  }
+  const action=c=>{
+    const s=etat[c.id];
+    if(s==='a_accepter') return `<button class="btn btn-out btn-sm" style="border-color:var(--gold);color:var(--gold)" onclick="accepterEcartCloture('${c.id}')">Accepter l'écart</button>`;
+    if(s==='acceptee') return '<span style="font-size:10px;color:var(--green)">✔ accepté</span>';
+    if(s==='recalee') return '<span style="font-size:10px;color:var(--textm)">caisse recalée depuis</span>';
+    return '';
+  };
   el.innerHTML=`<div style="overflow-x:auto"><table class="tbl" style="font-size:11px">
-    <thead><tr><th>Date</th>${GP_ROLE==='admin'?'<th>Point de vente</th>':''}<th class="num">Théorique</th><th class="num">Compté</th><th class="num">Écart</th><th>Par</th></tr></thead>
+    <thead><tr><th>Date</th>${admin?'<th>Point de vente</th>':''}<th>Caisse</th><th class="num">Provéo</th><th class="num">Réel</th><th class="num">Écart</th><th>Explication</th><th>Par</th>${admin?'<th></th>':''}</tr></thead>
     <tbody>${C.map(c=>{
       const e=Number(c.ecart||0); const ok=Math.abs(e)<1;
       return `<tr>
         <td style="font-size:10px">${c.date}</td>
-        ${GP_ROLE==='admin'?`<td>${typeof pvBadgeHtml==='function'?pvBadgeHtml(c.point_vente||'Production'):(c.point_vente||'—')}</td>`:''}
+        ${admin?`<td>${typeof pvBadgeHtml==='function'?pvBadgeHtml(c.point_vente||'Production'):(c.point_vente||'—')}</td>`:''}
+        <td style="font-size:10px">${esc(c.caisse_nom||'—')}</td>
         <td class="num" style="color:var(--g6)">${fmt(c.cash_attendu)} F</td>
         <td class="num">${fmt(c.cash_compte)} F</td>
         <td class="num" style="font-weight:700;color:${ok?'var(--green)':(e>0?'var(--gold)':'var(--red)')}">${ok?'✅ 0':(e>0?'+'+fmt(e):fmt(e))}</td>
+        <td style="font-size:10px">${esc(c.note||'')}</td>
         <td style="font-size:10px;color:var(--textm)">${c.valide_par_nom||'—'}</td>
+        ${admin?`<td>${action(c)}</td>`:''}
       </tr>`;
     }).join('')}</tbody></table></div>`;
 }
