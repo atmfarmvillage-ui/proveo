@@ -508,6 +508,8 @@ async function rapportReglements(env, adminId, depuis) {
     : new Date(Date.now() - 3600e3).toISOString();
   const regs = await sb(env, `gp_reglements_clients?admin_id=eq.${adminId}&deleted_at=is.null`
     + `&created_at=gt.${encodeURIComponent(borne)}&created_at=lte.${encodeURIComponent(curseur)}`
+    // L'argent donné à la vente même n'est pas un impayé réglé (ventes.js note « Paiement à la vente »).
+    + `&or=${encodeURIComponent('(note.is.null,note.neq."Paiement à la vente")')}`
     + `&select=id,client_id,montant,mode,point_vente,created_by,created_at&order=created_at.asc`);
   const base = { type: 'reglements', date: aujourdhui(), curseur, reglements: [] };
   if (!regs.length) return { ...base, titre: 'Aucun règlement', texte: null };
@@ -599,4 +601,20 @@ export async function handleRapport(request, env, url) {
   } catch (e) {
     return j({ error: 'Rapport indisponible', detail: String(e && e.message || e).slice(0, 300) }, 502);
   }
+}
+
+// Même rapport, demandé par le Worker MIGNA par liaison interne (entrypoint
+// RapportInterne, index.js) : injoignable depuis internet, donc sans clé à
+// copier. Sert quand la base MIGNA, qui garde la clé, ne répond pas.
+// Seuls les types listés et l'entreprise de CE worker (env.ADMIN_ID) sont servis.
+const TYPES_INTERNES = ['quotidien', 'stock', 'impayes', 'reglements'];
+export async function rapportInterne(env, type, depuis) {
+  if (!TYPES_INTERNES.includes(type)) return { erreur: 'type refusé' };
+  const u = new URL('https://interne/rapport');
+  u.searchParams.set('type', type);
+  u.searchParams.set('key', env.RAPPORT_KEY || '');
+  if (depuis) u.searchParams.set('depuis', depuis);
+  const r = await handleRapport(null, env, u);
+  const corps = await r.json();
+  return r.ok ? { data: corps } : { erreur: corps.error || ('rapport ' + r.status) };
 }
