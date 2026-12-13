@@ -36,7 +36,7 @@ function pushGetStatus(){
 }
 
 // Active les notifications push pour l'utilisateur courant
-async function pushEnable(){
+async function pushEnable(opts={}){
   if(!pushIsSupported()){
     notify('Notifications non supportées par ce navigateur.','r');
     return false;
@@ -54,9 +54,17 @@ async function pushEnable(){
       return false;
     }
     // 2. Récupérer le SW prêt
-    const reg = await navigator.serviceWorker.ready;
+    const reg = await _pushSwPret();
     // 3. S'abonner au PushManager avec la clé VAPID
     let sub = await reg.pushManager.getSubscription();
+    // Un abonnement mort ou fait avec une autre clé échoue pour toujours, et le
+    // navigateur le garde : il faut le jeter avant d'en créer un neuf.
+    if(sub && (opts.refaire || !_pushMemeCle(sub))){
+      const vieux = sub.endpoint;
+      await sub.unsubscribe();
+      await SB.from('gp_push_subscriptions').delete().eq('user_id', GP_USER.id).eq('endpoint', vieux);
+      sub = null;
+    }
     if(!sub){
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
@@ -86,6 +94,47 @@ async function pushEnable(){
     notify('Erreur activation : '+(e?.message||e),'r');
     return false;
   }
+}
+
+// `serviceWorker.ready` attend sans fin si le service n'est pas installé : le
+// bouton semblait alors ne rien faire.
+function _pushSwPret(){
+  return Promise.race([navigator.serviceWorker.ready, new Promise((_, non) =>
+    setTimeout(() => non(new Error("l'application n'est pas encore prête : fermez-la complètement, rouvrez-la et réessayez")), 10000))]);
+}
+
+function _pushMemeCle(sub){
+  const k = sub && sub.options && sub.options.applicationServerKey;
+  if(!k) return true;                       // le navigateur ne le dit pas
+  const a = new Uint8Array(k), b = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
+  return a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+// L'abonnement de CET appareil est-il dans la base ? true / false / null (on
+// n'a pas pu lire). C'est la base qui envoie : le navigateur seul ne prouve rien.
+async function pushEnBase(){
+  try{
+    const reg = await _pushSwPret();
+    const sub = await reg.pushManager.getSubscription();
+    if(!sub) return false;
+    const{data,error}=await SB.from('gp_push_subscriptions').select('endpoint')
+      .eq('user_id', GP_USER.id).eq('endpoint', sub.endpoint).limit(1);
+    return error ? null : !!(data && data.length);
+  }catch(e){ return null; }
+}
+
+// Envoie un essai à soi-même et rend { sent, failed, total } ou { erreur }.
+async function pushTester(){
+  const fnUrl = getEdgeFunctionUrl();
+  if(!fnUrl || !GP_USER?.id) return { erreur: 'connexion introuvable' };
+  try{
+    const{data:{session}}=await SB.auth.getSession();
+    const res = await fetch(fnUrl, { method:'POST',
+      headers:{ 'Content-Type':'application/json', 'Authorization': `Bearer ${session?.access_token || ''}` },
+      body: JSON.stringify({ user_ids:[GP_USER.id], title:'🔔 PROVENDA : essai', body:'Les notifications fonctionnent. Touchez ici.', url:'/?page=tour', tag:'essai' }) });
+    if(!res.ok) return { erreur: 'réponse ' + res.status };
+    return await res.json();
+  }catch(e){ return { erreur: (e && e.message) || String(e) }; }
 }
 
 // Désactive les notifications push (unsubscribe + suppression DB)
