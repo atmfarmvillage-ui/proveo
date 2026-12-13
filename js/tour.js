@@ -21,7 +21,8 @@
 // Table : gp_tour_visites (SQL donné dans le chat, pas de fichier).
 // Lot 2 (fait) : pesées de départ/retour, lot témoin, sacs offerts sortis du
 // stock du point de vente, bilan des essais.
-// Lot 3 : clients gagnés lus dans les VENTES, origine « vidéo », parrainage.
+// Lot 3 (fait) : clients gagnés lus dans les VENTES (fiche reliée ou même
+// téléphone), clients venus par une vidéo, sac offert au parrain.
 // ══════════════════════════════════════════════════════════════════
 
 const TOUR_DEBUT = '2027-01-04';      // premier lundi du SADARI Tour 2027
@@ -209,8 +210,83 @@ function tourSacsOfferts(visites){
   return { sacs, kg };
 }
 
+// ── Étape 3 : ce que les visites ont rapporté, lu dans les VENTES ────────
+// Rien n'est déclaré à la main : on regarde les ventes enregistrées en caisse.
+
+function _tourTel8(t){ const d = String(t || '').replace(/\D/g, ''); return d.length >= 8 ? d.slice(-8) : ''; }
+
+// Le client d'une visite : celui qu'on a relié dans la fiche, sinon celui dont
+// le téléphone finit par les mêmes 8 chiffres (la caissière le crée souvent
+// au premier achat, sans savoir qu'il a été visité).
+function tourClientDeVisite(v, clients){
+  if(v && v.client_id){
+    const c = (clients || []).find(x => String(x.id) === String(v.client_id));
+    if(c) return c;
+  }
+  const t = _tourTel8(v && v.telephone);
+  if(!t) return null;
+  return (clients || []).find(x => _tourTel8(x.telephone || x.tel || x.whatsapp) === t) || null;
+}
+
+function _tourAchatsDepuis(clientId, depuis, ventes){
+  const vs = (ventes || []).filter(x => String(x.client_id) === String(clientId) && !x.deleted_at && String(x.date || '') >= String(depuis || ''));
+  vs.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  return { achats: vs.length, kg: vs.reduce((t, x) => t + (Number(x.qte_vendue) || 0), 0),
+           montant: vs.reduce((t, x) => t + (Number(x.montant_total) || 0), 0), premier: vs.length ? vs[0].date : null };
+}
+
+// Pour chaque visite faite : son client et ses achats DEPUIS la visite.
+// « Gagné » = un éleveur qui n'était pas client (A, D) et qui a acheté depuis.
+function tourConversions(visites, ventes, clients){
+  const out = {};
+  (visites || []).forEach(v => {
+    if(v.statut !== 'faite') return;
+    const c = tourClientDeVisite(v, clients);
+    const a = c ? _tourAchatsDepuis(c.id, v.date_prevue, ventes) : { achats: 0, kg: 0, montant: 0, premier: null };
+    out[v.id] = Object.assign({ client: c || null, gagne: (v.type === 'A' || v.type === 'D') && v.aliment_actuel !== 'sadari' && a.achats > 0 }, a);
+  });
+  return out;
+}
+
+// Les clients gagnés, comptés une fois chacun (un éleveur revu au retour
+// d'essai n'est pas gagné deux fois).
+function tourGagnes(visites, conv){
+  const vus = {};
+  (visites || []).forEach(v => {
+    const k = conv[v.id];
+    if(!k || !k.gagne || !k.client) return;
+    const id = String(k.client.id);
+    if(!vus[id]) vus[id] = { client: k.client, kg: k.kg, montant: k.montant, achats: k.achats, visite: v };
+  });
+  return Object.values(vus);
+}
+
+// Ce qu'a rapporté une vidéo : les achats des clients qui ont dit « je viens
+// de la vidéo », depuis sa date de publication.
+function tourVentesVideo(v, ventes){
+  const ids = Array.isArray(v && v.video_clients) ? v.video_clients : [];
+  const depuis = (v && (v.video_date || v.date_prevue)) || '';
+  return ids.reduce((t, id) => {
+    const a = _tourAchatsDepuis(id, depuis, ventes);
+    t.clients += 1; t.achats += a.achats; t.kg += a.kg; t.montant += a.montant; return t;
+  }, { clients: 0, achats: 0, kg: 0, montant: 0 });
+}
+
+// Parrainage : un sac offert au client qui a amené l'éleveur, dès que
+// l'éleveur a acheté. Rend les sacs à offrir et ceux déjà donnés.
+function tourParrainages(visites, conv){
+  const out = [];
+  (visites || []).forEach(v => {
+    if(!v.parrain_client_id || v.statut !== 'faite') return;
+    const k = conv[v.id];
+    out.push({ visite: v, parrainId: v.parrain_client_id, filleulAchete: !!(k && k.achats > 0),
+               donne: !!(v.parrainage_sac && v.parrainage_sac.sorti) });
+  });
+  return out;
+}
+
 if(typeof module !== 'undefined' && module.exports){
-  module.exports = { tourResultatEssai, tourBilanEssais, tourSacsOfferts, tourAjouterJours, tourTypeSemaine, tourCalendrier, tourSemaineDe, tourSemaineCourante, tourBilan,
+  module.exports = { tourClientDeVisite, tourConversions, tourGagnes, tourVentesVideo, tourParrainages, tourResultatEssai, tourBilanEssais, tourSacsOfferts, tourAjouterJours, tourTypeSemaine, tourCalendrier, tourSemaineDe, tourSemaineCourante, tourBilan,
                      TOUR_QUESTIONS, TOUR_RAISONS };
 }
 
@@ -219,6 +295,8 @@ if(typeof module !== 'undefined' && module.exports){
 var TOUR_VISITES = [];
 var TOUR_ONGLET = 'cal';
 var TOUR_FICHE = null;        // la visite en cours d'édition (copie)
+var TOUR_VENTES = [];         // ventes des clients concernés (étape 3)
+var TOUR_VENTES_ERR = '';     // si elles n'ont pas pu être lues, on le DIT
 
 function _tourEsc(x){
   return String(x == null ? '' : x)
@@ -238,6 +316,39 @@ async function _tourCharger(){
     .order('date_prevue', { ascending: true }).limit(1000);
   if(error) throw error;
   TOUR_VISITES = data || [];
+  await _tourChargerVentes();
+}
+
+// Les ventes des seuls clients concernés (visités, venus d'une vidéo,
+// parrains), depuis la première visite. Une erreur ici n'empêche pas la page
+// de s'ouvrir, mais elle s'affiche : un « 0 client gagné » faux serait pire.
+async function _tourChargerVentes(){
+  TOUR_VENTES = []; TOUR_VENTES_ERR = '';
+  const ids = new Set();
+  let depuis = '';
+  TOUR_VISITES.forEach(v => {
+    if(v.statut !== 'faite') return;
+    const c = tourClientDeVisite(v, GP_CLIENTS);
+    if(c) ids.add(String(c.id));
+    (Array.isArray(v.video_clients) ? v.video_clients : []).forEach(x => ids.add(String(x)));
+    if(!depuis || v.date_prevue < depuis) depuis = v.date_prevue;
+  });
+  if(!ids.size) return;
+  try{
+    const liste = [...ids];
+    for(let i = 0; i < liste.length; i += 100){
+      for(let from = 0; ; from += 1000){
+        const { data, error } = await SB.from('gp_ventes').select('id,client_id,date,montant_total,qte_vendue,deleted_at')
+          .eq('admin_id', GP_ADMIN_ID).in('client_id', liste.slice(i, i + 100)).is('deleted_at', null)
+          .gte('date', depuis).order('id', { ascending: true }).range(from, from + 999);
+        if(error) throw error;
+        TOUR_VENTES = TOUR_VENTES.concat(data || []);
+        if(!data || data.length < 1000) break;
+      }
+    }
+  }catch(e){
+    TOUR_VENTES_ERR = (e && e.message) || String(e);
+  }
 }
 
 function _tourTableManque(e){
@@ -364,6 +475,7 @@ function _tourVueVisites(){
       </div>
       <div style="margin-top:4px">${objs}</div>
       <div style="font-size:12px;margin-top:6px">${vid}</div>
+      ${_tourHtmlAchatsVisite(v)}
       <div style="display:flex;gap:6px;margin-top:8px">
         <button class="btn btn-out btn-sm" onclick="tourOuvrirFiche('${v.id}')">📝 Fiche</button>
         <button class="btn btn-out btn-sm" onclick="tourOuvrirVideo('${v.id}')">🎥 Vidéo</button>
@@ -385,11 +497,28 @@ function _tourVueBord(){
     : '<div class="page-sub">Aucune raison notée pour le moment.</div>';
   const paroles = b.paroles.slice(0, 8).map(p => `<div style="border-left:3px solid var(--gold);padding:4px 8px;margin:6px 0;font-size:13px">
       « ${_tourEsc(p.texte)} »<div style="font-size:11px;color:var(--textm)">${_tourEsc(p.eleveur || '')} · ${_tourEsc(p.cat)} · ${_tourDate(p.date)}</div></div>`).join('');
-  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+  const conv = _tourConv();
+  const gagnes = tourGagnes(TOUR_VISITES, conv);
+  const nonClients = TOUR_VISITES.filter(v => v.statut === 'faite' && (v.type === 'A' || v.type === 'D') && v.aliment_actuel !== 'sadari').length;
+  const vid = TOUR_VISITES.filter(v => v.video_url).reduce((t, v) => { const x = tourVentesVideo(v, TOUR_VENTES); t.kg += x.kg; t.montant += x.montant; t.clients += x.clients; return t; }, { kg: 0, montant: 0, clients: 0 });
+  const par = tourParrainages(TOUR_VISITES, conv);
+  const aOffrir = par.filter(x => x.filleulAchete && !x.donne);
+  const alerte = TOUR_VENTES_ERR ? `<div class="card" style="border-left:4px solid var(--red);font-size:13px">⚠️ Les ventes n'ont pas pu être lues : les chiffres « clients gagnés » sont incomplets. Raison : ${_tourEsc(TOUR_VENTES_ERR)}</div>` : '';
+  const pdvNote = (typeof GP_ROLE !== 'undefined' && GP_ROLE !== 'admin') ? '<div style="font-size:11px;color:var(--textm);margin-bottom:6px">Vous voyez les ventes de votre point de vente seulement.</div>' : '';
+  return alerte + pdvNote + `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${kpi('Clients gagnés', gagnes.length, `sur ${nonClients} non-clients visités · ${fmt(gagnes.reduce((t, g) => t + g.kg, 0))} kg, ${fmt(gagnes.reduce((t, g) => t + g.montant, 0))} F achetés depuis`)}
+      ${kpi('Achats des clients venus par vidéo', fmt(vid.kg) + ' kg', `${vid.clients} client(s) · ${fmt(vid.montant)} F`)}
+      ${kpi('Parrainage', aOffrir.length, `sac(s) à offrir · ${par.filter(x => x.donne).length} déjà offert(s)`)}
+    </div>
+    ${aOffrir.length ? `<div class="card"><div class="card-title"><div class="ct-left"><span>🤝 Sacs à offrir aux parrains</span></div></div>
+      ${aOffrir.map(x => { const p = (GP_CLIENTS || []).find(c => String(c.id) === String(x.parrainId));
+        return `<div style="display:flex;gap:8px;align-items:center;font-size:13px;padding:4px 0">${_tourEsc(p ? p.nom : '?')} a amené <b>${_tourEsc(x.visite.eleveur_nom)}</b>
+          <button class="btn btn-g btn-sm" style="margin-left:auto" onclick="tourOffrirSacParrain('${x.visite.id}')">🎁 Sac offert</button></div>`; }).join('')}</div>` : ''}
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
       ${kpi('Visites faites', b.faites, `🐇 ${b.parType.A} non-clients · 🎁 ${b.parType.B} clients · 🐟 ${b.parType.D} pisciculteurs · ⚖️ ${b.parType.C} retours`)}
       ${kpi('Essais acceptés', b.essaisAcceptes, `sur ${b.essaisProposes} proposés`)}
       ${kpi('Vidéos publiées', b.videos, `${b.vues} vues · ${b.messages} messages WhatsApp`)}
-      ${kpi('Sacs vendus grâce aux vidéos', b.sacs, 'déclarés par l\'équipe')}
+      ${b.sacs ? kpi('Sacs déclarés à la main', b.sacs, 'vendus à des acheteurs sans fiche client') : ''}
     </div>
     <div class="card"><div class="card-title"><div class="ct-left"><span>Pourquoi les éleveurs ne prennent pas SADARI</span></div></div>${barres}</div>
     ${_tourHtmlEssaisBord()}
@@ -492,6 +621,10 @@ function _tourDessinerFiche(){
       <div class="fr"><label>Aliment donné aujourd'hui</label><select id="tr_ali">
         ${opt('', '—', v.aliment_actuel || '')}${opt('sadari', 'SADARI', v.aliment_actuel)}${opt('autre', 'Un autre aliment', v.aliment_actuel)}${opt('maison', 'Fait maison', v.aliment_actuel)}</select></div>
     </div>
+    ${(v.type === 'A' || v.type === 'D') ? (() => { const par = v.parrain_client_id ? (GP_CLIENTS || []).find(c => String(c.id) === String(v.parrain_client_id)) : null;
+      return `<div class="fr"><label>🤝 Amené par un client SADARI ? (parrainage : 1 sac offert quand il achète)</label>
+        <input type="text" id="tr_parrain" list="tr_cli_liste" placeholder="Nom du client qui nous l'a présenté" value="${par ? _tourEsc(par.nom) : ''}" onchange="tourChoisirParrain(this.value)">
+        ${par ? `<div style="font-size:12px;margin-top:3px">✅ Parrain : <b>${_tourEsc(par.nom)}</b> <button class="btn btn-out btn-sm" onclick="tourChoisirParrain('')">Retirer</button></div>` : ''}</div>`; })() : ''}
     ${v.type === 'C' ? `<div class="fr"><label>Essai revu (visite d'origine)</label><select id="tr_essai_de" onchange="tourBasculerEssai()">
         ${opt('', '—', v.essai_de || '')}${essaisPossibles.map(x => opt(x.id, _tourDate(x.date_prevue) + ' · ' + (x.eleveur_nom || ''), v.essai_de)).join('')}</select></div>` : ''}
 
@@ -586,6 +719,23 @@ function tourChoisirClient(saisie){
   _tourDessinerFiche();
 }
 
+function _tourTrouverClient(saisie){
+  const s = String(saisie || '').trim().toLowerCase();
+  if(!s) return null;
+  const t = _tourTel8(s);
+  return (GP_CLIENTS || []).find(x => String(x.nom || '').trim().toLowerCase() === s)
+    || (t ? (GP_CLIENTS || []).find(x => _tourTel8(x.telephone || x.tel) === t) : null);
+}
+
+function tourChoisirParrain(saisie){
+  _tourLireFiche();
+  if(!String(saisie || '').trim()){ TOUR_FICHE.parrain_client_id = null; _tourDessinerFiche(); return; }
+  const c = _tourTrouverClient(saisie);
+  if(!c){ notify("Ce parrain n'est pas dans vos clients : choisissez-le dans la liste.", 'gold'); return; }
+  TOUR_FICHE.parrain_client_id = String(c.id);
+  _tourDessinerFiche();
+}
+
 function tourAjouterRaison(){
   _tourLireFiche();
   const cat = document.getElementById('tr_obj_cat')?.value || 'Autre';
@@ -646,6 +796,7 @@ async function tourEnregistrer(statut){
     essai_nb: v.essai_nb ?? null, essai_kg: v.essai_kg ?? null, temoin_nb: v.temoin_nb ?? null, temoin_kg: v.temoin_kg ?? null,
     retour_nb: v.retour_nb ?? null, retour_kg: v.retour_kg ?? null, temoin_retour_nb: v.temoin_retour_nb ?? null,
     temoin_retour_kg: v.temoin_retour_kg ?? null, sacs_consommes: v.sacs_consommes ?? null, sacs_offerts: v.sacs_offerts,
+    parrain_client_id: v.parrain_client_id || null,
   };
   TOUR_ENVOI = true;
   try{
@@ -835,31 +986,49 @@ function tourRetirerSac(i){
 // L'ordre compte : le stock d'abord, la marque « sorti » ensuite, et la marque
 // reste dans la fiche ouverte même si son enregistrement échoue — un nouvel
 // appui ne ressortira donc pas les mêmes sacs.
+// Sort `kg` d'un aliment du stock du point de vente (toutes les lignes qui
+// portent le même nom, la plus garnie d'abord). Rend { kgSortis, pdv } ou
+// { erreur }.
+async function _tourDeduireStock(formule, kg){
+  const pdv = _tourMonPdv();
+  const { data: rows, error } = await SB.from('gp_stock_produits_pdv').select('id,formule_nom,qte_disponible')
+    .eq('admin_id', GP_ADMIN_ID).eq('pdv_nom', pdv);
+  if(error) return { erreur: error.message, pdv };
+  const norm = x => (typeof _normFormule === 'function') ? _normFormule(x) : String(x || '').toLowerCase();
+  const memes = (rows || []).filter(r => norm(r.formule_nom) === norm(formule))
+    .sort((a, b) => Number(b.qte_disponible || 0) - Number(a.qte_disponible || 0));
+  let reste = kg;
+  for(const r of memes){
+    if(reste <= 0) break;
+    const dispo = Number(r.qte_disponible) || 0;
+    const pris = Math.min(dispo, reste);
+    if(pris <= 0) continue;
+    const { error: e2 } = await SB.from('gp_stock_produits_pdv')
+      .update({ qte_disponible: Math.max(0, dispo - pris), updated_at: new Date().toISOString() }).eq('id', r.id);
+    if(e2) return { erreur: e2.message, pdv, kgSortis: kg - reste };
+    reste -= pris;
+  }
+  return { kgSortis: Math.round((kg - reste) * 100) / 100, pdv };
+}
+
 async function _tourSortirSacs(v){
   const pdv = _tourMonPdv();
   const avert = [];
   for(const e of v.sacs_offerts){
     if(e.sorti) continue;
     const kg = (Number(e.sacs) || 0) * (Number(e.poids_sac) || 0);
-    const { data: rows, error } = await SB.from('gp_stock_produits_pdv').select('id,formule_nom,qte_disponible')
-      .eq('admin_id', GP_ADMIN_ID).eq('pdv_nom', pdv);
-    if(error) return { msg: 'Visite enregistrée, mais les sacs ne sont PAS sortis du stock : ' + error.message + '. Réessayez « Visite faite ».', garder: true };
-    const memes = (rows || []).filter(r => (typeof _normFormule === 'function' ? _normFormule(r.formule_nom) === _normFormule(e.formule)
-      : String(r.formule_nom).toLowerCase() === String(e.formule).toLowerCase()))
-      .sort((a, b) => Number(b.qte_disponible || 0) - Number(a.qte_disponible || 0));
-    let reste = kg;
-    for(const r of memes){
-      if(reste <= 0) break;
-      const dispo = Number(r.qte_disponible) || 0;
-      const pris = Math.min(dispo, reste);
-      if(pris <= 0) continue;
-      const { error: e2 } = await SB.from('gp_stock_produits_pdv')
-        .update({ qte_disponible: Math.max(0, dispo - pris), updated_at: new Date().toISOString() }).eq('id', r.id);
-      if(e2) return { msg: 'Visite enregistrée, mais le stock n\'a pas pu être modifié : ' + e2.message, garder: true };
-      reste -= pris;
+    const r = await _tourDeduireStock(e.formule, kg);
+    if(r.erreur && !r.kgSortis) return { msg: 'Visite enregistrée, mais les sacs ne sont PAS sortis du stock : ' + r.erreur + '. Réessayez « Visite faite ».', garder: true };
+    if(r.erreur){
+      // Une partie est déjà sortie : on la note tout de suite, sinon un nouvel
+      // appui la ressortirait.
+      Object.assign(e, { sorti: true, sorti_le: _tourAujourdhui(), pdv, kg_sortis: r.kgSortis });
+      await SB.from('gp_tour_visites').update({ sacs_offerts: v.sacs_offerts }).eq('id', v.id).eq('admin_id', GP_ADMIN_ID);
+      return { msg: `Seuls ${fmt(r.kgSortis)} kg sur ${fmt(kg)} sont sortis du stock (${r.erreur}). Corrigez le reste par un ajustement de stock.`, garder: true };
     }
-    if(reste > 0.001) avert.push(`${e.formule} : le stock de « ${pdv} » n'affichait que ${fmt(kg - reste)} kg sur ${fmt(kg)} kg. Faites un comptage.`);
-    Object.assign(e, { sorti: true, sorti_le: _tourAujourdhui(), pdv, kg_sortis: Math.round((kg - reste) * 100) / 100 });
+    const reste = kg - r.kgSortis;
+    if(reste > 0.001) avert.push(`${e.formule} : le stock de « ${pdv} » n'affichait que ${fmt(r.kgSortis)} kg sur ${fmt(kg)} kg. Faites un comptage.`);
+    Object.assign(e, { sorti: true, sorti_le: _tourAujourdhui(), pdv, kg_sortis: r.kgSortis });
   }
   const { error } = await SB.from('gp_tour_visites').update({ sacs_offerts: v.sacs_offerts, updated_at: new Date().toISOString() })
     .eq('id', v.id).eq('admin_id', GP_ADMIN_ID);
@@ -884,6 +1053,118 @@ function _tourHtmlEssaisBord(){
     ${lignes || '<div class="page-sub">Aucun essai terminé pour le moment.</div>'}</div>`;
 }
 
+// ── Étape 3 : achats, vidéo, parrainage ──────────────────────────
+
+function _tourConv(){ return tourConversions(TOUR_VISITES, TOUR_VENTES, GP_CLIENTS); }
+
+function _tourHtmlAchatsVisite(v){
+  if(v.statut !== 'faite') return '';
+  const k = _tourConv()[v.id];
+  let html;
+  if(!k || !k.client){
+    html = `<span style="color:var(--textm)">🛒 Pas encore de fiche client à ce nom ou à ce numéro : aucun achat connu.</span>`;
+  }else if(!k.achats){
+    html = `<span style="color:var(--textm)">🛒 ${_tourEsc(k.client.nom)} n'a rien acheté depuis la visite.</span>`;
+  }else{
+    html = `🛒 <b>${k.achats} achat(s)</b> depuis la visite : <b>${fmt(k.kg)} kg</b>, ${fmt(k.montant)} F (premier le ${_tourDate(k.premier)})
+      ${k.gagne ? ' <span class="badge bdg-g" style="font-size:10px">client gagné</span>' : ''}`;
+  }
+  let par = '';
+  if(v.parrain_client_id){
+    const p = (GP_CLIENTS || []).find(c => String(c.id) === String(v.parrain_client_id));
+    const nom = p ? _tourEsc(p.nom) : 'le parrain';
+    if(v.parrainage_sac && v.parrainage_sac.sorti) par = `🤝 Sac offert à ${nom} le ${_tourDate(v.parrainage_sac.sorti_le)}`;
+    else if(k && k.achats) par = `🤝 <b>1 sac à offrir à ${nom}</b> <button class="btn btn-g btn-sm" onclick="tourOffrirSacParrain('${v.id}')">🎁 Sac offert</button>`;
+    else par = `🤝 Parrain : ${nom} (son sac sera offert au premier achat)`;
+  }
+  return `<div style="font-size:12px;margin-top:4px">${html}</div>${par ? `<div style="font-size:12px;margin-top:4px">${par}</div>` : ''}`;
+}
+
+function _tourHtmlClientsVideo(v){
+  const ids = Array.isArray(v.video_clients) ? v.video_clients : [];
+  if(!ids.length) return '<div style="font-size:12px;color:var(--textm)">Aucun client relié.</div>';
+  const t = tourVentesVideo(v, TOUR_VENTES);
+  return ids.map(id => { const c = (GP_CLIENTS || []).find(x => String(x.id) === String(id));
+      return `<span class="badge bdg-b" style="font-size:11px;margin:2px 4px 2px 0">${_tourEsc(c ? c.nom : '?')}
+        <a href="javascript:void(0)" onclick="tourRetirerClientVideo('${v.id}','${_tourEsc(id)}')" style="margin-left:4px">✕</a></span>`; }).join('')
+    + `<div style="font-size:12px;margin-top:4px">Leurs achats depuis la vidéo : <b>${fmt(t.kg)} kg</b>, ${fmt(t.montant)} F</div>`;
+}
+
+function tourAjouterClientVideo(id, saisie){
+  const v = TOUR_VISITES.find(x => x.id === id);
+  const c = _tourTrouverClient(saisie);
+  const champ = document.getElementById('tv_cli');
+  if(!v) return;
+  if(!c){ notify("Ce client n'est pas dans la liste : il faut d'abord sa fiche client (elle se crée à la vente).", 'gold'); return; }
+  v.video_clients = Array.isArray(v.video_clients) ? v.video_clients : [];
+  if(!v.video_clients.includes(String(c.id))) v.video_clients.push(String(c.id));
+  if(champ) champ.value = '';
+  const aff = document.getElementById('tv_cli_liste_aff'); if(aff) aff.innerHTML = _tourHtmlClientsVideo(v);
+}
+
+function tourRetirerClientVideo(id, cid){
+  const v = TOUR_VISITES.find(x => x.id === id);
+  if(!v) return;
+  v.video_clients = (v.video_clients || []).filter(x => String(x) !== String(cid));
+  const aff = document.getElementById('tv_cli_liste_aff'); if(aff) aff.innerHTML = _tourHtmlClientsVideo(v);
+}
+
+// Le sac du parrain : on choisit l'aliment, il sort du stock, on le note sur
+// la visite, puis WhatsApp s'ouvre avec le message de remerciement.
+async function tourOffrirSacParrain(id){
+  const v = TOUR_VISITES.find(x => x.id === id);
+  if(!v) return;
+  if(v.parrainage_sac && v.parrainage_sac.sorti){ notify('Ce sac est déjà offert.', 'gold'); return; }
+  const p = (GP_CLIENTS || []).find(c => String(c.id) === String(v.parrain_client_id));
+  const m = _tourModal();
+  m.innerHTML = `<div class="card" style="width:100%;max-width:480px;margin:40px auto 0">
+    <div class="card-title"><div class="ct-left"><span>🎁 Sac offert à ${_tourEsc(p ? p.nom : 'le parrain')}</span></div>
+      <button class="btn btn-out btn-sm" onclick="tourFermerFiche()">✕</button></div>
+    <div style="font-size:13px;margin-bottom:6px">Pour avoir amené <b>${_tourEsc(v.eleveur_nom)}</b>, qui a acheté.</div>
+    <div id="tr_sac_ajout"></div>
+    <div id="tp_btn"></div></div>`;
+  m.style.display = 'flex';
+  TOUR_FICHE = { sacs_offerts: [], type: 'X' };
+  await tourPreparerSac();
+  const n = document.getElementById('tr_sac_n'); if(n){ n.value = '1'; n.disabled = true; }
+  const zone = document.getElementById('tr_sac_ajout');
+  const bouton = zone && zone.querySelector('button');
+  if(bouton){ bouton.textContent = '🎁 Sortir le sac du stock et prévenir le parrain'; bouton.setAttribute('onclick', `tourConfirmerSacParrain('${v.id}')`); }
+}
+
+async function tourConfirmerSacParrain(id){
+  const v = TOUR_VISITES.find(x => x.id === id);
+  if(!v || TOUR_ENVOI) return;
+  const formule = document.getElementById('tr_sac_f')?.value;
+  const poids = parseFloat(String(document.getElementById('tr_sac_p')?.value || '').replace(',', '.'));
+  if(!(poids > 0)){ _tourSignalerManquants([{ id: 'tr_sac_p', msg: 'Le poids du sac, en kg.' }]); return; }
+  TOUR_ENVOI = true;
+  try{
+    const r = await _tourDeduireStock(formule, poids);
+    if(r.erreur && !r.kgSortis){ notify('Le sac n\'est PAS sorti du stock : ' + r.erreur, 'r'); return; }
+    const sac = { formule, poids_sac: poids, sorti: true, sorti_le: _tourAujourdhui(), pdv: r.pdv, kg_sortis: r.kgSortis };
+    v.parrainage_sac = sac;
+    const { error } = await SB.from('gp_tour_visites').update({ parrainage_sac: sac, updated_at: new Date().toISOString() })
+      .eq('id', v.id).eq('admin_id', GP_ADMIN_ID);
+    if(error){ notify('Le sac est sorti du stock, mais la visite ne l\'a pas noté (' + error.message + '). Ne recommencez pas : prévenez l\'administrateur.', 'r'); return; }
+    if(r.kgSortis < poids - 0.001) notify(`Sac noté. Le stock de « ${r.pdv} » n'affichait que ${fmt(r.kgSortis)} kg : faites un comptage.`, 'gold');
+    else notify('🎁 Sac offert, sorti du stock');
+    const p = (GP_CLIENTS || []).find(c => String(c.id) === String(v.parrain_client_id));
+    const tel = p && (p.whatsapp || p.telephone);
+    if(tel && typeof detecterPays === 'function'){
+      const d = detecterPays(tel);
+      if(d && d.numero_whatsapp){
+        const k = _tourConv()[v.id];
+        const filleul = (k && k.client && k.client.nom) || v.eleveur_nom;
+        const txt = `Bonjour ${p.nom}, merci ! Grâce à vous, ${filleul} a rejoint SADARI. Comme promis, un sac de ${formule} vous est offert : il vous attend. — SADARI, WhatsApp +228 70 99 20 18`;
+        try{ window.open('https://wa.me/' + d.numero_whatsapp + '?text=' + encodeURIComponent(txt), '_blank'); }catch(_){}
+      }
+    }
+    tourFermerFiche();
+    _tourAfficher();
+  }finally{ TOUR_ENVOI = false; }
+}
+
 // ── Vidéo d'une visite ────────────────────────────────────────────
 
 function tourOuvrirVideo(id){
@@ -903,7 +1184,11 @@ function tourOuvrirVideo(id){
       <div class="fr"><label>Vues</label><input type="number" min="0" id="tv_vues" value="${v.vues != null ? v.vues : ''}"></div>
       <div class="fr"><label>Messages WhatsApp reçus</label><input type="number" min="0" id="tv_msg" value="${v.messages_wa != null ? v.messages_wa : ''}"></div>
     </div>
-    <div class="fr"><label>Sacs vendus grâce à la vidéo</label><input type="number" min="0" id="tv_sacs" value="${v.sacs_video != null ? v.sacs_video : ''}"></div>
+    <div class="fr"><label>Clients venus par cette vidéo (quand un éleveur appelle, demandez-lui laquelle il a vue)</label>
+      <input type="text" id="tv_cli" list="tv_cli_liste" placeholder="Nom ou téléphone du client" onchange="tourAjouterClientVideo('${v.id}', this.value)">
+      <datalist id="tv_cli_liste">${(GP_CLIENTS || []).slice(0, 2000).map(c => `<option value="${_tourEsc(c.nom)}">${_tourEsc(c.telephone || '')}</option>`).join('')}</datalist>
+      <div id="tv_cli_liste_aff" style="margin-top:4px">${_tourHtmlClientsVideo(v)}</div></div>
+    <div class="fr"><label>Sacs vendus à des clients non enregistrés (facultatif)</label><input type="number" min="0" id="tv_sacs" value="${v.sacs_video != null ? v.sacs_video : ''}"></div>
     <button class="btn btn-g" style="margin-top:10px" onclick="tourEnregistrerVideo('${v.id}')">Enregistrer</button></div>`;
   m.style.display = 'flex';
 }
@@ -916,7 +1201,8 @@ async function tourEnregistrerVideo(id){
     _tourSignalerManquants([{ id: 'tv_url', msg: 'Collez le lien complet, qui commence par https://' }], 'Le lien de la vidéo est incomplet (en rouge).');
     return;
   }
-  const maj = { video_url: url || null, video_date: g('tv_date') || null, vues: n('tv_vues'),
+  const vv = TOUR_VISITES.find(x => x.id === id);
+  const maj = { video_clients: (vv && Array.isArray(vv.video_clients)) ? vv.video_clients : [], video_url: url || null, video_date: g('tv_date') || null, vues: n('tv_vues'),
                 messages_wa: n('tv_msg'), sacs_video: n('tv_sacs'), updated_at: new Date().toISOString() };
   const { error } = await SB.from('gp_tour_visites').update(maj).eq('id', id).eq('admin_id', GP_ADMIN_ID);
   if(error){ notify("La vidéo n'est pas enregistrée : " + error.message, 'r'); return; }
