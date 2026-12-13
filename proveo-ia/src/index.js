@@ -6,7 +6,8 @@
 // Secrets : DEEPSEEK_API_KEY (défaut) · ANTHROPIC_API_KEY (premium).
 // ══════════════════════════════════════════════════
 
-import { handleRapport } from './rapport.js';
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { handleRapport, rapportInterne } from './rapport.js';
 import { routeCameras } from './cameras.js';
 import { handleDetourer } from './photo.js';   // ✨ photo jolie (détourage), comme ZONEO
 import { routeMigna } from './migna.js';      // pont boutique veto -> marche MIGNA + cerveau KEPELA loue   // pointage proposé par les caméras MIGNA (Lot D5)
@@ -109,6 +110,11 @@ async function callClaude(system, messages, model, env) {
   if (!r.ok) throw { status: 502, detail: 'Claude ' + r.status + ' ' + (await r.text()).slice(0, 200) };
   const data = await r.json();
   return (data.content || []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim();
+}
+
+// Porte interne pour MIGNA (mode secours des rapports WhatsApp, 14/12).
+export class RapportInterne extends WorkerEntrypoint {
+  rapport(type, depuis) { return rapportInterne(this.env, String(type || ''), depuis || null); }
 }
 
 export default {
