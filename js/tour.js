@@ -19,7 +19,8 @@
 // qualité. Le tableau de bord les classe.
 //
 // Table : gp_tour_visites (SQL donné dans le chat, pas de fichier).
-// Lot 2 : pesées des essais + sacs offerts sortis du stock.
+// Lot 2 (fait) : pesées de départ/retour, lot témoin, sacs offerts sortis du
+// stock du point de vente, bilan des essais.
 // Lot 3 : clients gagnés lus dans les VENTES, origine « vidéo », parrainage.
 // ══════════════════════════════════════════════════════════════════
 
@@ -159,8 +160,57 @@ function tourBilan(visites){
            autorisations, videos, vues, messages, sacs };
 }
 
+// ── Étape 2 : résultat d'un essai ────────────────────────────────
+// Départ et retour = { nb, kg } (nombre d'animaux pesés, poids TOTAL en kg).
+// Le poids moyen se compare, pas le total : des animaux morts entre les deux
+// pesées feraient baisser le total sans rien dire de la croissance.
+function _tourNombres(x){
+  if(!x) return x;
+  const n = v => (v === '' || v == null) ? null : parseFloat(String(v).replace(',', '.'));
+  return { nb: n(x.nb), kg: n(x.kg) };
+}
+function tourResultatEssai(dep, ret){
+  const moy = x => (x && Number(x.nb) > 0 && Number(x.kg) > 0) ? Number(x.kg) / Number(x.nb) : null;
+  const md = moy(_tourNombres(dep)), mr = moy(_tourNombres(ret));
+  const r2 = x => x == null ? null : Math.round(x * 1000) / 1000;
+  return {
+    moyDepart: r2(md), moyRetour: r2(mr),
+    gain: (md != null && mr != null) ? r2(mr - md) : null,
+    gainPct: (md != null && mr != null) ? Math.round(100 * (mr - md) / md) : null,
+    morts: (dep && ret && Number(_tourNombres(dep).nb) > 0 && _tourNombres(ret).nb != null && !Number.isNaN(_tourNombres(ret).nb)) ? Math.max(0, _tourNombres(dep).nb - _tourNombres(ret).nb) : null,
+  };
+}
+
+// Les essais terminés : une visite C reliée à sa visite de départ.
+function tourBilanEssais(visites){
+  const parId = {};
+  (visites || []).forEach(v => { parId[v.id] = v; });
+  const out = [];
+  (visites || []).forEach(c => {
+    if(c.type !== 'C' || c.statut !== 'faite' || !c.essai_de) return;
+    const a = parId[c.essai_de];
+    if(!a) return;
+    const sadari = tourResultatEssai({ nb: a.essai_nb, kg: a.essai_kg }, { nb: c.retour_nb, kg: c.retour_kg });
+    const temoin = tourResultatEssai({ nb: a.temoin_nb, kg: a.temoin_kg }, { nb: c.temoin_retour_nb, kg: c.temoin_retour_kg });
+    if(sadari.gain == null) return;
+    out.push({ eleveur: a.eleveur_nom, espece: a.espece, depart: a.date_prevue, retour: c.date_prevue, sadari, temoin,
+               ecart: (temoin.gain != null) ? Math.round((sadari.gain - temoin.gain) * 1000) / 1000 : null,
+               continue: /oui/i.test(((c.reponses || []).find(x => /continuer/i.test(x.q)) || {}).r || '') });
+  });
+  return out.sort((x, y) => String(y.retour).localeCompare(String(x.retour)));
+}
+
+// Les sacs offerts pendant les essais (ceux réellement sortis du stock).
+function tourSacsOfferts(visites){
+  let sacs = 0, kg = 0;
+  (visites || []).forEach(v => (Array.isArray(v.sacs_offerts) ? v.sacs_offerts : []).forEach(e => {
+    if(e && e.sorti){ sacs += Number(e.sacs) || 0; kg += (Number(e.sacs) || 0) * (Number(e.poids_sac) || 0); }
+  }));
+  return { sacs, kg };
+}
+
 if(typeof module !== 'undefined' && module.exports){
-  module.exports = { tourAjouterJours, tourTypeSemaine, tourCalendrier, tourSemaineDe, tourSemaineCourante, tourBilan,
+  module.exports = { tourResultatEssai, tourBilanEssais, tourSacsOfferts, tourAjouterJours, tourTypeSemaine, tourCalendrier, tourSemaineDe, tourSemaineCourante, tourBilan,
                      TOUR_QUESTIONS, TOUR_RAISONS };
 }
 
@@ -342,6 +392,7 @@ function _tourVueBord(){
       ${kpi('Sacs vendus grâce aux vidéos', b.sacs, 'déclarés par l\'équipe')}
     </div>
     <div class="card"><div class="card-title"><div class="ct-left"><span>Pourquoi les éleveurs ne prennent pas SADARI</span></div></div>${barres}</div>
+    ${_tourHtmlEssaisBord()}
     ${paroles ? `<div class="card"><div class="card-title"><div class="ct-left"><span>Ce qu'ils ont dit, mot pour mot</span></div></div>${paroles}</div>` : ''}`;
 }
 
@@ -387,6 +438,7 @@ function tourOuvrirFiche(id, semaine){
   }
   if(!Array.isArray(v.objections)) v.objections = [];
   if(!Array.isArray(v.reponses)) v.reponses = [];
+  if(!Array.isArray(v.sacs_offerts)) v.sacs_offerts = [];
   TOUR_FICHE = v;
   _tourDessinerFiche();
   const m = _tourModal(); m.style.display = 'flex'; m.scrollTop = 0;
@@ -440,7 +492,7 @@ function _tourDessinerFiche(){
       <div class="fr"><label>Aliment donné aujourd'hui</label><select id="tr_ali">
         ${opt('', '—', v.aliment_actuel || '')}${opt('sadari', 'SADARI', v.aliment_actuel)}${opt('autre', 'Un autre aliment', v.aliment_actuel)}${opt('maison', 'Fait maison', v.aliment_actuel)}</select></div>
     </div>
-    ${v.type === 'C' ? `<div class="fr"><label>Essai revu (visite d'origine)</label><select id="tr_essai_de">
+    ${v.type === 'C' ? `<div class="fr"><label>Essai revu (visite d'origine)</label><select id="tr_essai_de" onchange="tourBasculerEssai()">
         ${opt('', '—', v.essai_de || '')}${essaisPossibles.map(x => opt(x.id, _tourDate(x.date_prevue) + ' · ' + (x.eleveur_nom || ''), v.essai_de)).join('')}</select></div>` : ''}
 
     <label style="display:flex;gap:8px;align-items:center;margin:12px 0 2px;font-size:14px">
@@ -460,10 +512,7 @@ function _tourDessinerFiche(){
     </div>
     <button class="btn btn-out btn-sm" onclick="tourAjouterRaison()">➕ Ajouter cette raison</button>
 
-    ${(v.type === 'A' || v.type === 'D') ? `<div style="font-weight:700;color:var(--blue);margin:14px 0 4px">⚖️ L'essai</div>
-      <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tr_ess_p" ${v.essai_propose ? 'checked' : ''}> Essai proposé</label>
-      <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tr_ess_a" ${v.essai_accepte ? 'checked' : ''}> Essai accepté (retour dans 7 semaines)</label>
-      <div style="font-size:12px;color:var(--textm)">Les pesées et les sacs offerts arrivent à l'étape 2. En attendant, notez les poids dans les notes.</div>` : ''}
+    ${_tourHtmlEssai(v)}
 
     <div class="fr" style="margin-top:12px"><label>Notes</label><textarea id="tr_notes" rows="3" style="width:100%">${_tourEsc(v.notes || '')}</textarea></div>
 
@@ -473,6 +522,7 @@ function _tourDessinerFiche(){
       ${!v._nouvelle ? `<button class="btn btn-out btn-sm" onclick="tourEnregistrer('reportee')">↪ Reportée</button>
         <button class="btn btn-out btn-sm" style="color:var(--red)" onclick="tourSupprimer()">🗑 Supprimer</button>` : ''}
     </div></div>`;
+  tourMajResultat();
 }
 
 // Garde ce qui est déjà tapé avant de redessiner la fiche (changement de
@@ -497,6 +547,10 @@ function _tourLireFiche(){
   if(c('tr_ess_a') !== undefined) v.essai_accepte = !!c('tr_ess_a');
   if(v.essai_accepte) v.essai_propose = true;
   v.notes = (g('tr_notes') || '').trim() || null;
+  const num = id => { const t = g(id); if(t === undefined) return undefined; const x = parseFloat(String(t).replace(',', '.')); return Number.isFinite(x) && x >= 0 ? x : null; };
+  [['tr_e_nb', 'essai_nb'], ['tr_e_kg', 'essai_kg'], ['tr_t_nb', 'temoin_nb'], ['tr_t_kg', 'temoin_kg'],
+   ['tr_r_nb', 'retour_nb'], ['tr_r_kg', 'retour_kg'], ['tr_rt_nb', 'temoin_retour_nb'], ['tr_rt_kg', 'temoin_retour_kg'],
+   ['tr_sacs_cons', 'sacs_consommes']].forEach(([id, col]) => { const x = num(id); if(x !== undefined) v[col] = x; });
   // Réponses : on garde aussi celles d'un autre type de visite déjà remplies.
   (TOUR_QUESTIONS[v.type] || []).forEach((q, i) => {
     const r = g('tr_q' + i);
@@ -589,6 +643,9 @@ async function tourEnregistrer(statut){
     autorisation: !!v.autorisation, reponses: v.reponses, objections: v.objections,
     essai_propose: !!v.essai_propose, essai_accepte: !!v.essai_accepte, essai_de: v.essai_de || null,
     notes: v.notes, updated_at: new Date().toISOString(),
+    essai_nb: v.essai_nb ?? null, essai_kg: v.essai_kg ?? null, temoin_nb: v.temoin_nb ?? null, temoin_kg: v.temoin_kg ?? null,
+    retour_nb: v.retour_nb ?? null, retour_kg: v.retour_kg ?? null, temoin_retour_nb: v.temoin_retour_nb ?? null,
+    temoin_retour_kg: v.temoin_retour_kg ?? null, sacs_consommes: v.sacs_consommes ?? null, sacs_offerts: v.sacs_offerts,
   };
   TOUR_ENVOI = true;
   try{
@@ -606,6 +663,12 @@ async function tourEnregistrer(statut){
       ({ error } = await SB.from('gp_tour_visites').update(ligne).eq('id', v.id).eq('admin_id', GP_ADMIN_ID));
     }
     if(error) throw error;
+    v._nouvelle = false;
+    if(statut === 'faite' && v.sacs_offerts.some(e => !e.sorti)){
+      const r = await _tourSortirSacs(v);
+      if(r.garder){ notify(r.msg, 'r'); _tourDessinerFiche(); return; }
+      if(r.msg){ notify(r.msg, 'gold'); tourFermerFiche(); await renderTour(); return; }
+    }
     notify(statut === 'faite' ? '✅ Visite enregistrée' : statut === 'reportee' ? 'Visite marquée reportée' : '📅 Visite planifiée');
     tourFermerFiche();
     await renderTour();
@@ -619,13 +682,206 @@ async function tourEnregistrer(statut){
 async function tourSupprimer(){
   const v = TOUR_FICHE;
   if(!v || v._nouvelle) return;
-  if(!confirm('Supprimer la visite chez « ' + (v.eleveur_nom || '') + ' » ?')) return;
+  const sortis = (v.sacs_offerts || []).filter(e => e.sorti).reduce((t, e) => t + (Number(e.sacs) || 0), 0);
+  if(!confirm('Supprimer la visite chez « ' + (v.eleveur_nom || '') + ' » ?' + (sortis ? '\n\n' + sortis + ' sac(s) offert(s) sont déjà sortis du stock : ils n\'y reviendront PAS. Si les sacs sont revenus au magasin, corrigez le stock à part.' : ''))) return;
   const { error } = await SB.from('gp_tour_visites').update({ deleted_at: new Date().toISOString() })
     .eq('id', v.id).eq('admin_id', GP_ADMIN_ID);
   if(error){ notify("La visite n'est pas supprimée : " + error.message, 'r'); return; }
   notify('Visite supprimée');
   tourFermerFiche();
   await renderTour();
+}
+
+// ── Étape 2 : l'essai dans la fiche ──────────────────────────────
+
+function _tourMonPdv(){
+  return (typeof GP_POINT_VENTE !== 'undefined' && GP_POINT_VENTE) || 'Production';
+}
+
+function _tourPoidsSac(nom){
+  const f = (typeof getFormule === 'function') ? getFormule(nom) : null;
+  return (f && Number(f.poids_sac)) || 0;
+}
+
+function _tourChamp(id, lbl, val, pas){
+  // Texte + clavier numérique : une case « number » efface « 6,5 » tapé avec
+  // une virgule, et le poids partait vide sans un mot.
+  return `<div class="fr"><label>${lbl}</label><input type="text" inputmode="${pas === 1 ? 'numeric' : 'decimal'}" id="${id}"
+    value="${val != null ? _tourEsc(val) : ''}" oninput="tourMajResultat()"></div>`;
+}
+
+function _tourHtmlEssai(v){
+  const titre = t => `<div style="font-weight:700;color:var(--blue);margin:14px 0 4px">${t}</div>`;
+  if(v.type === 'C'){
+    const a = v.essai_de ? TOUR_VISITES.find(x => x.id === v.essai_de) : null;
+    const dep = a ? tourResultatEssai({ nb: a.essai_nb, kg: a.essai_kg }, null) : null;
+    return titre('⚖️ La pesée du retour')
+      + (a ? `<div style="font-size:13px;margin-bottom:6px">Au départ (${_tourDate(a.date_prevue)}) : <b>${a.essai_nb || '?'} animaux, ${a.essai_kg || '?'} kg</b>${dep && dep.moyDepart != null ? ' — ' + dep.moyDepart + ' kg en moyenne' : ''}
+            ${a.temoin_nb ? `<br>Lot témoin : ${a.temoin_nb} animaux, ${a.temoin_kg || '?'} kg` : ''}</div>`
+           : '<div style="font-size:12px;color:var(--orange);margin-bottom:6px">Choisissez plus haut l\'essai revu : sans lui, pas de comparaison.</div>')
+      + `<div class="fg2">${_tourChamp('tr_r_nb', 'Animaux vivants pesés', v.retour_nb, 1)}${_tourChamp('tr_r_kg', 'Poids total aujourd\'hui (kg)', v.retour_kg)}</div>`
+      + (a && a.temoin_nb ? `<div class="fg2">${_tourChamp('tr_rt_nb', 'Lot témoin : animaux pesés', v.temoin_retour_nb, 1)}${_tourChamp('tr_rt_kg', 'Lot témoin : poids total (kg)', v.temoin_retour_kg)}</div>` : '')
+      + _tourChamp('tr_sacs_cons', 'Sacs SADARI consommés pendant l\'essai', v.sacs_consommes)
+      + '<div id="tr_resultat" style="margin-top:6px"></div>';
+  }
+  if(v.type !== 'A' && v.type !== 'D') return '';
+  const poisson = v.espece === 'poisson' || v.type === 'D';
+  const conseil = poisson ? 'Pêchez 20 poissons au hasard dans le même bassin et pesez-les ensemble.'
+                          : 'Pesez 10 lapereaux sevrés du même âge, un par un ou ensemble.';
+  const lignes = v.sacs_offerts.map((e, i) => `<div style="display:flex;gap:6px;align-items:center;font-size:13px;margin:3px 0">
+      <span style="flex:1">${_tourEsc(e.sacs)} sac(s) de <b>${_tourEsc(e.formule)}</b> (${_tourEsc(e.poids_sac)} kg)</span>
+      ${e.sorti ? `<span class="badge bdg-g" style="font-size:10px">sorti du stock ${_tourEsc(e.pdv || '')} le ${_tourDate(e.sorti_le)}</span>`
+                : `<span class="badge bdg-gold" style="font-size:10px">sortira du stock à « Visite faite »</span>
+                   <button class="btn btn-out btn-sm" onclick="tourRetirerSac(${i})">✕</button>`}</div>`).join('');
+  return titre('⚖️ L\'essai')
+    + `<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tr_ess_p" ${v.essai_propose ? 'checked' : ''}> Essai proposé</label>
+       <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tr_ess_a" ${v.essai_accepte ? 'checked' : ''} onchange="tourBasculerEssai()"> Essai accepté (retour dans 7 semaines)</label>`
+    + (v.essai_accepte ? `<div style="font-size:12px;color:var(--textm);margin:6px 0">${conseil}</div>
+       <div class="fg2">${_tourChamp('tr_e_nb', 'Nombre d\'animaux pesés', v.essai_nb, 1)}${_tourChamp('tr_e_kg', 'Poids total (kg)', v.essai_kg)}</div>
+       <div style="font-size:12px;color:var(--textm)">Lot témoin, facultatif : les mêmes animaux qui gardent l'aliment habituel.</div>
+       <div class="fg2">${_tourChamp('tr_t_nb', 'Lot témoin : nombre', v.temoin_nb, 1)}${_tourChamp('tr_t_kg', 'Lot témoin : poids total (kg)', v.temoin_kg)}</div>
+       <div id="tr_resultat"></div>
+       ${titre('🎁 Sacs offerts pour l\'essai')}
+       ${lignes || '<div style="font-size:12px;color:var(--textm)">Aucun sac pour le moment.</div>'}
+       <div id="tr_sac_ajout" style="margin-top:6px"><button class="btn btn-out btn-sm" onclick="tourPreparerSac()">➕ Ajouter des sacs offerts</button></div>` : '');
+}
+
+function tourBasculerEssai(){ _tourLireFiche(); _tourDessinerFiche(); }
+
+// Le poids moyen se calcule pendant la saisie : on voit tout de suite une
+// faute de frappe (un lapereau de 40 kg).
+function tourMajResultat(){
+  const box = document.getElementById('tr_resultat');
+  if(!box || !TOUR_FICHE) return;
+  const val = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+  const ligne = (lbl, r) => r.moyRetour != null && r.gain != null
+    ? `<div>${lbl} : <b>${r.moyDepart} → ${r.moyRetour} kg</b> en moyenne, soit <b style="color:${r.gain >= 0 ? 'var(--green)' : 'var(--red)'}">${r.gain >= 0 ? '+' : ''}${r.gain} kg (${r.gainPct >= 0 ? '+' : ''}${r.gainPct} %)</b> par animal${r.morts ? ` · ${r.morts} mort(s)` : ''}</div>`
+    : (r.moyDepart != null ? `<div>${lbl} : ${r.moyDepart} kg en moyenne par animal</div>` : '');
+  let html = '';
+  if(TOUR_FICHE.type === 'C'){
+    const a = TOUR_FICHE.essai_de ? TOUR_VISITES.find(x => x.id === TOUR_FICHE.essai_de) : null;
+    if(a){
+      const s = tourResultatEssai({ nb: a.essai_nb, kg: a.essai_kg }, { nb: val('tr_r_nb'), kg: val('tr_r_kg') });
+      const t = tourResultatEssai({ nb: a.temoin_nb, kg: a.temoin_kg }, { nb: val('tr_rt_nb'), kg: val('tr_rt_kg') });
+      html = ligne('Avec SADARI', s) + ligne('Lot témoin', t);
+      if(s.gain != null && t.gain != null){
+        const e = Math.round((s.gain - t.gain) * 1000) / 1000;
+        html += `<div style="margin-top:4px"><b>Écart : ${e >= 0 ? '+' : ''}${e} kg par animal en faveur ${e >= 0 ? 'de SADARI' : 'du lot témoin'}</b></div>`;
+      }
+    }
+  }else{
+    html = ligne('Lot SADARI', tourResultatEssai({ nb: val('tr_e_nb'), kg: val('tr_e_kg') }, null))
+         + ligne('Lot témoin', tourResultatEssai({ nb: val('tr_t_nb'), kg: val('tr_t_kg') }, null));
+  }
+  box.innerHTML = html ? `<div style="font-size:13px;background:rgba(96,165,250,.10);border-radius:8px;padding:8px;margin-top:6px">${html}</div>` : '';
+}
+
+async function tourPreparerSac(){
+  _tourLireFiche();
+  const zone = document.getElementById('tr_sac_ajout');
+  if(!zone) return;
+  zone.innerHTML = '<div style="font-size:12px;color:var(--textm)">Lecture du stock…</div>';
+  const pdv = _tourMonPdv();
+  const { data, error } = await SB.from('gp_stock_produits_pdv').select('formule_nom,qte_disponible,pdv_nom')
+    .eq('admin_id', GP_ADMIN_ID).eq('pdv_nom', pdv);
+  if(error){ zone.innerHTML = `<div style="color:var(--red);font-size:12px">Le stock ne se lit pas : ${_tourEsc(error.message)}</div>`; return; }
+  const agg = {}, nom = {};
+  (data || []).forEach(r => {
+    const k = (typeof _normFormule === 'function') ? _normFormule(r.formule_nom) : String(r.formule_nom).toLowerCase();
+    if(!nom[k]) nom[k] = r.formule_nom;
+    agg[k] = (agg[k] || 0) + (Number(r.qte_disponible) || 0);
+  });
+  const liste = Object.keys(agg).map(k => ({ nom: nom[k], kg: agg[k] }))
+    .sort((a, b) => (/lapin|poisson|tilapia|silure|clarias/i.test(b.nom) - /lapin|poisson|tilapia|silure|clarias/i.test(a.nom)) || a.nom.localeCompare(b.nom));
+  if(!liste.length){ zone.innerHTML = `<div style="color:var(--orange);font-size:12px">Aucun aliment en stock au point « ${_tourEsc(pdv)} ».</div>`; return; }
+  zone.innerHTML = `<div class="fr"><label>Aliment (stock de « ${_tourEsc(pdv)} »)</label><select id="tr_sac_f" onchange="tourPoidsSacDefaut()">
+      ${liste.map(x => `<option value="${_tourEsc(x.nom)}">${_tourEsc(x.nom)} — ${fmt(x.kg)} kg en stock</option>`).join('')}</select></div>
+    <div class="fg2">${'<div class="fr"><label>Nombre de sacs</label><input type="number" min="1" step="1" id="tr_sac_n" value="1"></div>'}
+      <div class="fr"><label>Poids d'un sac (kg)</label><input type="number" min="1" step="any" id="tr_sac_p"></div></div>
+    <button class="btn btn-g btn-sm" onclick="tourAjouterSac()">Ajouter</button>`;
+  tourPoidsSacDefaut();
+}
+
+function tourPoidsSacDefaut(){
+  const f = document.getElementById('tr_sac_f')?.value;
+  const p = document.getElementById('tr_sac_p');
+  if(p) p.value = _tourPoidsSac(f) || '';
+}
+
+function tourAjouterSac(){
+  const formule = document.getElementById('tr_sac_f')?.value;
+  const sacs = parseInt(document.getElementById('tr_sac_n')?.value, 10);
+  const poids = parseFloat(String(document.getElementById('tr_sac_p')?.value || '').replace(',', '.'));
+  const manque = [];
+  if(!(sacs > 0)) manque.push({ id: 'tr_sac_n', msg: 'Combien de sacs ? (au moins 1)' });
+  if(!(poids > 0)) manque.push({ id: 'tr_sac_p', msg: 'Le poids d\'un sac, en kg (par exemple 25).' });
+  if(manque.length){ _tourSignalerManquants(manque); return; }
+  _tourLireFiche();
+  TOUR_FICHE.sacs_offerts.push({ formule, sacs, poids_sac: poids, sorti: false });
+  _tourDessinerFiche();
+}
+
+function tourRetirerSac(i){
+  _tourLireFiche();
+  const e = TOUR_FICHE.sacs_offerts[i];
+  if(e && e.sorti){ notify('Ces sacs sont déjà sortis du stock : on ne peut plus les retirer ici.', 'r'); return; }
+  TOUR_FICHE.sacs_offerts.splice(i, 1);
+  _tourDessinerFiche();
+}
+
+// Sort du stock du point de vente les sacs pas encore sortis, puis le note
+// sur la visite. Rend { msg } s'il faut prévenir, { msg, garder } si la fiche
+// doit rester ouverte (sa mémoire des sacs déjà sortis fait foi), sinon {}.
+// L'ordre compte : le stock d'abord, la marque « sorti » ensuite, et la marque
+// reste dans la fiche ouverte même si son enregistrement échoue — un nouvel
+// appui ne ressortira donc pas les mêmes sacs.
+async function _tourSortirSacs(v){
+  const pdv = _tourMonPdv();
+  const avert = [];
+  for(const e of v.sacs_offerts){
+    if(e.sorti) continue;
+    const kg = (Number(e.sacs) || 0) * (Number(e.poids_sac) || 0);
+    const { data: rows, error } = await SB.from('gp_stock_produits_pdv').select('id,formule_nom,qte_disponible')
+      .eq('admin_id', GP_ADMIN_ID).eq('pdv_nom', pdv);
+    if(error) return { msg: 'Visite enregistrée, mais les sacs ne sont PAS sortis du stock : ' + error.message + '. Réessayez « Visite faite ».', garder: true };
+    const memes = (rows || []).filter(r => (typeof _normFormule === 'function' ? _normFormule(r.formule_nom) === _normFormule(e.formule)
+      : String(r.formule_nom).toLowerCase() === String(e.formule).toLowerCase()))
+      .sort((a, b) => Number(b.qte_disponible || 0) - Number(a.qte_disponible || 0));
+    let reste = kg;
+    for(const r of memes){
+      if(reste <= 0) break;
+      const dispo = Number(r.qte_disponible) || 0;
+      const pris = Math.min(dispo, reste);
+      if(pris <= 0) continue;
+      const { error: e2 } = await SB.from('gp_stock_produits_pdv')
+        .update({ qte_disponible: Math.max(0, dispo - pris), updated_at: new Date().toISOString() }).eq('id', r.id);
+      if(e2) return { msg: 'Visite enregistrée, mais le stock n\'a pas pu être modifié : ' + e2.message, garder: true };
+      reste -= pris;
+    }
+    if(reste > 0.001) avert.push(`${e.formule} : le stock de « ${pdv} » n'affichait que ${fmt(kg - reste)} kg sur ${fmt(kg)} kg. Faites un comptage.`);
+    Object.assign(e, { sorti: true, sorti_le: _tourAujourdhui(), pdv, kg_sortis: Math.round((kg - reste) * 100) / 100 });
+  }
+  const { error } = await SB.from('gp_tour_visites').update({ sacs_offerts: v.sacs_offerts, updated_at: new Date().toISOString() })
+    .eq('id', v.id).eq('admin_id', GP_ADMIN_ID);
+  if(error) return { msg: 'Les sacs sont sortis du stock, mais la fiche ne l\'a pas noté (' + error.message + '). Réappuyez sur « Visite faite » : les sacs ne ressortiront pas.', garder: true };
+  if(avert.length) return { msg: '✅ Visite enregistrée et sacs sortis. ' + avert.join(' ') };
+  return {};
+}
+
+function _tourHtmlEssaisBord(){
+  const es = tourBilanEssais(TOUR_VISITES);
+  const so = tourSacsOfferts(TOUR_VISITES);
+  const enCours = TOUR_VISITES.filter(v => v.statut === 'faite' && v.essai_accepte
+    && !TOUR_VISITES.some(c => c.type === 'C' && c.statut === 'faite' && c.essai_de === v.id));
+  const lignes = es.map(e => `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:13px">
+      <b>${_tourEsc(e.eleveur || '—')}</b> · ${e.espece === 'poisson' ? '🐟' : '🐇'} ${_tourDate(e.depart)} → ${_tourDate(e.retour)}
+      <div>SADARI : <b>${e.sadari.gain >= 0 ? '+' : ''}${e.sadari.gain} kg</b> par animal (${e.sadari.gainPct >= 0 ? '+' : ''}${e.sadari.gainPct} %)${e.sadari.morts ? ` · ${e.sadari.morts} mort(s)` : ''}
+        ${e.temoin.gain != null ? ` · témoin : ${e.temoin.gain >= 0 ? '+' : ''}${e.temoin.gain} kg · <b>écart ${e.ecart >= 0 ? '+' : ''}${e.ecart} kg</b>` : ''}
+        ${e.continue ? ' · <span class="badge bdg-g" style="font-size:10px">continue avec SADARI</span>' : ''}</div></div>`).join('');
+  return `<div class="card"><div class="card-title"><div class="ct-left"><span>⚖️ Les essais</span></div></div>
+    <div style="font-size:13px;margin-bottom:6px">${enCours.length} essai(s) en cours · ${es.length} terminé(s) · ${so.sacs} sac(s) offert(s), ${fmt(so.kg)} kg sortis du stock</div>
+    ${enCours.length ? `<div style="font-size:12px;color:var(--textm);margin-bottom:6px">À repeser : ${enCours.map(v => _tourEsc(v.eleveur_nom) + ' (' + _tourDate(tourAjouterJours(v.date_prevue, 7 * TOUR_RETOUR_SEMAINES)) + ')').join(' · ')}</div>` : ''}
+    ${lignes || '<div class="page-sub">Aucun essai terminé pour le moment.</div>'}</div>`;
 }
 
 // ── Vidéo d'une visite ────────────────────────────────────────────
