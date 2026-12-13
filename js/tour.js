@@ -915,7 +915,7 @@ function _tourHtmlEssai(v){
   const conseil = poisson ? 'Pêchez 20 poissons au hasard dans le même bassin et pesez-les ensemble.'
                           : 'Pesez 10 lapereaux sevrés du même âge, un par un ou ensemble.';
   const lignes = v.sacs_offerts.map((e, i) => `<div style="display:flex;gap:6px;align-items:center;font-size:13px;margin:3px 0">
-      <span style="flex:1">${_tourEsc(e.sacs)} sac(s) de <b>${_tourEsc(e.formule)}</b> (${_tourEsc(e.poids_sac)} kg)</span>
+      <span style="flex:1">${_tourEsc(e.sacs)} sac(s) de <b>${_tourEsc(e.formule)}</b> (${_tourEsc(e.poids_sac)} kg)${!e.sorti && e.pdv ? ' · pris à ' + _tourEsc(e.pdv) : ''}</span>
       ${e.sorti ? `<span class="badge bdg-g" style="font-size:10px">sorti du stock ${_tourEsc(e.pdv || '')} le ${_tourDate(e.sorti_le)}</span>`
                 : `<span class="badge bdg-gold" style="font-size:10px">sortira du stock à « Visite faite »</span>
                    <button class="btn btn-out btn-sm" onclick="tourRetirerSac(${i})">✕</button>`}</div>`).join('');
@@ -962,15 +962,32 @@ function tourMajResultat(){
   box.innerHTML = html ? `<div style="font-size:13px;background:rgba(96,165,250,.10);border-radius:8px;padding:8px;margin-top:6px">${html}</div>` : '';
 }
 
-async function tourPreparerSac(){
-  _tourLireFiche();
+// Le DG et l'administrateur n'ont pas de point de vente : sans choix, leurs sacs
+// sortiraient toujours de « Production », même pris à Sanguera. Les autres
+// restent sur leur point (la base leur refuse d'ailleurs les autres).
+function _tourChoisitPdv(){
+  return typeof GP_ROLE !== 'undefined' && GP_ROLE === 'admin' && !(typeof GP_POINT_VENTE !== 'undefined' && GP_POINT_VENTE);
+}
+
+async function tourPreparerSac(pdvChoisi){
+  if(TOUR_FICHE && TOUR_FICHE.type !== 'X') _tourLireFiche();
   const zone = document.getElementById('tr_sac_ajout');
   if(!zone) return;
   zone.innerHTML = '<div style="font-size:12px;color:var(--textm)">Lecture du stock…</div>';
-  const pdv = _tourMonPdv();
-  const { data, error } = await SB.from('gp_stock_produits_pdv').select('formule_nom,qte_disponible,pdv_nom')
-    .eq('admin_id', GP_ADMIN_ID).eq('pdv_nom', pdv);
+  const choix = _tourChoisitPdv();
+  let pdv = pdvChoisi || _tourMonPdv();
+  let q = SB.from('gp_stock_produits_pdv').select('formule_nom,qte_disponible,pdv_nom').eq('admin_id', GP_ADMIN_ID);
+  if(!choix) q = q.eq('pdv_nom', pdv);
+  let { data, error } = await q;
   if(error){ zone.innerHTML = `<div style="color:var(--red);font-size:12px">Le stock ne se lit pas : ${_tourEsc(error.message)}</div>`; return; }
+  let selPdv = '';
+  if(choix){
+    const pdvs = [...new Set((data || []).filter(r => Number(r.qte_disponible) > 0).map(r => r.pdv_nom).filter(Boolean))].sort();
+    if(pdvs.length && !pdvs.includes(pdv)) pdv = pdvs[0];
+    data = (data || []).filter(r => r.pdv_nom === pdv);
+    selPdv = `<div class="fr"><label>D'où viennent les sacs ?</label><select id="tr_sac_pdv" onchange="tourPreparerSac(this.value)">
+      ${pdvs.map(x => `<option value="${_tourEsc(x)}" ${x === pdv ? 'selected' : ''}>${_tourEsc(x)}</option>`).join('')}</select></div>`;
+  }
   const agg = {}, nom = {};
   (data || []).forEach(r => {
     const k = (typeof _normFormule === 'function') ? _normFormule(r.formule_nom) : String(r.formule_nom).toLowerCase();
@@ -980,12 +997,21 @@ async function tourPreparerSac(){
   const liste = Object.keys(agg).map(k => ({ nom: nom[k], kg: agg[k] }))
     .sort((a, b) => (/lapin|poisson|tilapia|silure|clarias/i.test(b.nom) - /lapin|poisson|tilapia|silure|clarias/i.test(a.nom)) || a.nom.localeCompare(b.nom));
   if(!liste.length){ zone.innerHTML = `<div style="color:var(--orange);font-size:12px">Aucun aliment en stock au point « ${_tourEsc(pdv)} ».</div>`; return; }
-  zone.innerHTML = `<div class="fr"><label>Aliment (stock de « ${_tourEsc(pdv)} »)</label><select id="tr_sac_f" onchange="tourPoidsSacDefaut()">
+  zone.innerHTML = `${selPdv}<div class="fr"><label>Aliment (stock de « ${_tourEsc(pdv)} »)</label><select id="tr_sac_f" onchange="tourPoidsSacDefaut()">
       ${liste.map(x => `<option value="${_tourEsc(x.nom)}">${_tourEsc(x.nom)} — ${fmt(x.kg)} kg en stock</option>`).join('')}</select></div>
     <div class="fg2">${'<div class="fr"><label>Nombre de sacs</label><input type="number" min="1" step="1" id="tr_sac_n" value="1"></div>'}
       <div class="fr"><label>Poids d'un sac (kg)</label><input type="number" min="1" step="any" id="tr_sac_p"></div></div>
     <button class="btn btn-g btn-sm" onclick="tourAjouterSac()">Ajouter</button>`;
   tourPoidsSacDefaut();
+  if(TOUR_FICHE && TOUR_FICHE.type === 'X') _tourBoutonParrain(TOUR_FICHE.visite);
+}
+
+// La même saisie sert au sac du parrain : un seul sac, un autre bouton. Remis à
+// chaque fois, car changer de point de vente redessine la zone.
+function _tourBoutonParrain(id){
+  const n = document.getElementById('tr_sac_n'); if(n){ n.value = '1'; n.disabled = true; }
+  const bouton = document.querySelector('#tr_sac_ajout button');
+  if(bouton){ bouton.textContent = '🎁 Sortir le sac du stock et prévenir le parrain'; bouton.setAttribute('onclick', `tourConfirmerSacParrain('${id}')`); }
 }
 
 function tourPoidsSacDefaut(){
@@ -996,6 +1022,7 @@ function tourPoidsSacDefaut(){
 
 function tourAjouterSac(){
   const formule = document.getElementById('tr_sac_f')?.value;
+  const pdv = document.getElementById('tr_sac_pdv')?.value || _tourMonPdv();
   const sacs = parseInt(document.getElementById('tr_sac_n')?.value, 10);
   const poids = parseFloat(String(document.getElementById('tr_sac_p')?.value || '').replace(',', '.'));
   const manque = [];
@@ -1003,7 +1030,7 @@ function tourAjouterSac(){
   if(!(poids > 0)) manque.push({ id: 'tr_sac_p', msg: 'Le poids d\'un sac, en kg (par exemple 25).' });
   if(manque.length){ _tourSignalerManquants(manque); return; }
   _tourLireFiche();
-  TOUR_FICHE.sacs_offerts.push({ formule, sacs, poids_sac: poids, sorti: false });
+  TOUR_FICHE.sacs_offerts.push({ formule, sacs, poids_sac: poids, sorti: false, pdv });
   _tourDessinerFiche();
 }
 
@@ -1024,8 +1051,8 @@ function tourRetirerSac(i){
 // Sort `kg` d'un aliment du stock du point de vente (toutes les lignes qui
 // portent le même nom, la plus garnie d'abord). Rend { kgSortis, pdv } ou
 // { erreur }.
-async function _tourDeduireStock(formule, kg){
-  const pdv = _tourMonPdv();
+async function _tourDeduireStock(formule, kg, source){
+  const pdv = source || _tourMonPdv();
   const { data: rows, error } = await SB.from('gp_stock_produits_pdv').select('id,formule_nom,qte_disponible')
     .eq('admin_id', GP_ADMIN_ID).eq('pdv_nom', pdv);
   if(error) return { erreur: error.message, pdv };
@@ -1047,12 +1074,12 @@ async function _tourDeduireStock(formule, kg){
 }
 
 async function _tourSortirSacs(v){
-  const pdv = _tourMonPdv();
   const avert = [];
   for(const e of v.sacs_offerts){
     if(e.sorti) continue;
+    const pdv = e.pdv || _tourMonPdv();
     const kg = (Number(e.sacs) || 0) * (Number(e.poids_sac) || 0);
-    const r = await _tourDeduireStock(e.formule, kg);
+    const r = await _tourDeduireStock(e.formule, kg, pdv);
     if(r.erreur && !r.kgSortis) return { msg: 'Visite enregistrée, mais les sacs ne sont PAS sortis du stock : ' + r.erreur + '. Réessayez « Visite faite ».', garder: true };
     if(r.erreur){
       // Une partie est déjà sortie : on la note tout de suite, sinon un nouvel
@@ -1159,12 +1186,8 @@ async function tourOffrirSacParrain(id){
     <div id="tr_sac_ajout"></div>
     <div id="tp_btn"></div></div>`;
   m.style.display = 'flex';
-  TOUR_FICHE = { sacs_offerts: [], type: 'X' };
+  TOUR_FICHE = { sacs_offerts: [], type: 'X', visite: v.id };
   await tourPreparerSac();
-  const n = document.getElementById('tr_sac_n'); if(n){ n.value = '1'; n.disabled = true; }
-  const zone = document.getElementById('tr_sac_ajout');
-  const bouton = zone && zone.querySelector('button');
-  if(bouton){ bouton.textContent = '🎁 Sortir le sac du stock et prévenir le parrain'; bouton.setAttribute('onclick', `tourConfirmerSacParrain('${v.id}')`); }
 }
 
 async function tourConfirmerSacParrain(id){
@@ -1175,7 +1198,7 @@ async function tourConfirmerSacParrain(id){
   if(!(poids > 0)){ _tourSignalerManquants([{ id: 'tr_sac_p', msg: 'Le poids du sac, en kg.' }]); return; }
   TOUR_ENVOI = true;
   try{
-    const r = await _tourDeduireStock(formule, poids);
+    const r = await _tourDeduireStock(formule, poids, document.getElementById('tr_sac_pdv')?.value);
     if(r.erreur && !r.kgSortis){ notify('Le sac n\'est PAS sorti du stock : ' + r.erreur, 'r'); return; }
     const sac = { formule, poids_sac: poids, sorti: true, sorti_le: _tourAujourdhui(), pdv: r.pdv, kg_sortis: r.kgSortis };
     v.parrainage_sac = sac;
