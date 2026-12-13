@@ -1,0 +1,674 @@
+// ══════════════════════════════════════════════════════════════════
+// PROVENDA — SADARI TOUR (Lot 1 : calendrier, fiche de visite, raisons,
+// tableau de bord)
+//
+// Demande du DG (13/12/2026) : prendre en 2027 tout le marché de l'aliment
+// lapin et poisson. Chaque lundi on visite une ferme, chaque dimanche on publie
+// la vidéo. Le cycle tourne sur 4 semaines :
+//   A  éleveur de lapin qui n'utilise pas SADARI (on écoute, on propose un essai)
+//   B  éleveur de lapin client (ses chiffres, sa carte de fidélité, son cadeau)
+//   D  pisciculteur
+//   C  retour chez l'éleveur de l'essai, 7 semaines après la visite A
+// Le premier mois n'a pas encore d'essai à revoir : la semaine 4 est une B.
+//
+// Le guide papier est dans D:\EDEN\...\Marketing\SADARI Tour 2027 ; les
+// questions ci-dessous sont les mêmes, dans le même ordre.
+//
+// Ce qui vaut de l'or ici, ce sont les RAISONS des refus (« Objections ») :
+// au bout de deux mois, on sait si on perd sur le prix, la distance ou la
+// qualité. Le tableau de bord les classe.
+//
+// Table : gp_tour_visites (SQL donné dans le chat, pas de fichier).
+// Lot 2 : pesées des essais + sacs offerts sortis du stock.
+// Lot 3 : clients gagnés lus dans les VENTES, origine « vidéo », parrainage.
+// ══════════════════════════════════════════════════════════════════
+
+const TOUR_DEBUT = '2027-01-04';      // premier lundi du SADARI Tour 2027
+const TOUR_NB_SEMAINES = 52;
+const TOUR_RETOUR_SEMAINES = 7;       // l'essai d'une visite A se repèse 7 semaines plus tard
+
+const TOUR_TYPES = {
+  A: { ic: '🐇', lbl: 'Lapin — non-client', guide: 'A' },
+  B: { ic: '🎁', lbl: 'Lapin — client SADARI', guide: 'B' },
+  C: { ic: '⚖️', lbl: "Retour d'essai", guide: 'C' },
+  D: { ic: '🐟', lbl: 'Pisciculteur', guide: 'D' },
+};
+
+// Lundis fériés au Togo en 2027 : la visite passe au mardi.
+const TOUR_FERIES = {
+  '2027-03-29': 'Lundi de Pâques',
+  '2027-05-17': 'Lundi de Pentecôte',
+  '2027-06-21': 'Journée des martyrs',
+  '2027-11-01': 'Toussaint',
+};
+
+const TOUR_RAISONS = ['Prix', 'Disponibilité / distance', 'Qualité du granulé', 'Croissance lente',
+  'Santé (diarrhée, morts)', 'Habitude / fidélité', 'Ne connaît pas SADARI', 'Crédit / paiement', 'Autre'];
+
+const TOUR_QUESTIONS = {
+  A: [
+    "Comment avez-vous commencé l'élevage de lapin ?",
+    "Combien de lapines et de mâles avez-vous aujourd'hui ?",
+    'Quel aliment donnez-vous, et depuis quand ?',
+    "Qu'est-ce que vous aimez dans cet aliment ?",
+    "Qu'est-ce qui vous manque, ou qui vous gêne ?",
+    "Où l'achetez-vous, et à combien le sac ?",
+    "Avez-vous déjà entendu parler de SADARI ? Qu'en avez-vous entendu ?",
+    "Qu'est-ce qui vous ferait changer d'aliment ?",
+  ],
+  B: [
+    'Depuis quand donnez-vous SADARI à vos lapins ?',
+    "Qu'est-ce que vous utilisiez avant, et pourquoi avez-vous changé ?",
+    "Qu'est-ce qui a changé depuis ? Donnez-moi un exemple.",
+    'Combien de lapereaux sevrez-vous par portée ?',
+    'Combien vendez-vous un lapin, et à quel âge ?',
+    'Y a-t-il une chose que SADARI devrait améliorer ?',
+    'Que diriez-vous à un éleveur qui hésite ?',
+  ],
+  C: [
+    "Qu'avez-vous vu depuis notre visite ?",
+    'Allez-vous continuer avec SADARI ?',
+    'Pourquoi ?',
+    'Combien de sacs vous faudrait-il par mois ?',
+    'Où préférez-vous acheter ?',
+  ],
+  D: [
+    'Comment avez-vous commencé la pisciculture ?',
+    'Quels poissons élevez-vous (tilapia, silure…) et dans quoi (étang, bassin, bac) ?',
+    'Combien de poissons, et en combien de temps arrivent-ils à la taille de vente ?',
+    'Quel aliment donnez-vous, combien de fois par jour, et à quel prix ?',
+    "Qu'est-ce qui vous gêne avec cet aliment ?",
+    'À combien vendez-vous le kilo de poisson, et à qui ?',
+    "Qu'est-ce qui vous ferait essayer un autre aliment ?",
+  ],
+};
+
+// ── Fonctions pures (testées en Node) ─────────────────────────────
+
+function tourAjouterJours(iso, n){
+  const d = new Date(String(iso).slice(0, 10) + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+// Le type de la semaine i (0 = première) : A, B, D, puis C dès qu'une A a
+// 7 semaines ; avant, la 4e semaine est une B.
+function tourTypeSemaine(i){
+  const k = i % 4;
+  if(k === 0) return 'A';
+  if(k === 1) return 'B';
+  if(k === 2) return 'D';
+  return i >= TOUR_RETOUR_SEMAINES ? 'C' : 'B';
+}
+
+function tourCalendrier(debut, n){
+  const out = [];
+  for(let i = 0; i < n; i++){
+    const lundi = tourAjouterJours(debut, 7 * i);
+    const type = tourTypeSemaine(i);
+    out.push({
+      semaine: i + 1,
+      lundi,
+      dimanche: tourAjouterJours(lundi, 6),
+      type,
+      // La semaine A dont on repèse l'essai (numéro de semaine), pour une C.
+      retourDe: type === 'C' ? i + 1 - TOUR_RETOUR_SEMAINES : null,
+      ferie: TOUR_FERIES[lundi] || null,
+    });
+  }
+  return out;
+}
+
+// La semaine qui contient une date (du lundi au dimanche), ou null.
+function tourSemaineDe(iso, cal){
+  const d = String(iso || '').slice(0, 10);
+  return (cal || []).find(s => d >= s.lundi && d <= s.dimanche) || null;
+}
+
+// La semaine à afficher en tête : celle en cours, sinon la prochaine,
+// sinon la dernière.
+function tourSemaineCourante(aujourdhui, cal){
+  if(!cal || !cal.length) return null;
+  return cal.find(s => s.dimanche >= aujourdhui) || cal[cal.length - 1];
+}
+
+function tourBilan(visites){
+  const faites = (visites || []).filter(v => v.statut === 'faite');
+  const parType = { A: 0, B: 0, C: 0, D: 0 };
+  const raisons = {};
+  TOUR_RAISONS.forEach(r => { raisons[r] = 0; });
+  const paroles = [];
+  let essaisProposes = 0, essaisAcceptes = 0, autorisations = 0;
+  let videos = 0, vues = 0, messages = 0, sacs = 0;
+  faites.forEach(v => {
+    if(parType[v.type] != null) parType[v.type]++;
+    if(v.essai_propose) essaisProposes++;
+    if(v.essai_accepte) essaisAcceptes++;
+    if(v.autorisation) autorisations++;
+    (Array.isArray(v.objections) ? v.objections : []).forEach(o => {
+      const c = TOUR_RAISONS.includes(o && o.cat) ? o.cat : 'Autre';
+      raisons[c]++;
+      if(o && o.texte) paroles.push({ cat: c, texte: o.texte, eleveur: v.eleveur_nom, date: v.date_prevue });
+    });
+    if(v.video_url){ videos++; vues += Number(v.vues) || 0; messages += Number(v.messages_wa) || 0; sacs += Number(v.sacs_video) || 0; }
+  });
+  const classement = Object.keys(raisons).map(k => ({ cat: k, n: raisons[k] }))
+    .filter(x => x.n > 0).sort((a, b) => b.n - a.n);
+  paroles.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return { faites: faites.length, parType, classement, paroles, essaisProposes, essaisAcceptes,
+           autorisations, videos, vues, messages, sacs };
+}
+
+if(typeof module !== 'undefined' && module.exports){
+  module.exports = { tourAjouterJours, tourTypeSemaine, tourCalendrier, tourSemaineDe, tourSemaineCourante, tourBilan,
+                     TOUR_QUESTIONS, TOUR_RAISONS };
+}
+
+// ── État de la page ───────────────────────────────────────────────
+
+var TOUR_VISITES = [];
+var TOUR_ONGLET = 'cal';
+var TOUR_FICHE = null;        // la visite en cours d'édition (copie)
+
+function _tourEsc(x){
+  return String(x == null ? '' : x)
+    .replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function _tourDate(iso){ return iso ? (typeof fmtDate === 'function' ? fmtDate(iso) : iso) : '—'; }
+function _tourAujourdhui(){ return (typeof today === 'function') ? today() : new Date().toISOString().slice(0, 10); }
+function _tourUuid(){
+  return (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID()
+    : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+        const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+}
+
+async function _tourCharger(){
+  const { data, error } = await SB.from('gp_tour_visites').select('*')
+    .eq('admin_id', GP_ADMIN_ID).is('deleted_at', null)
+    .order('date_prevue', { ascending: true }).limit(1000);
+  if(error) throw error;
+  TOUR_VISITES = data || [];
+}
+
+function _tourTableManque(e){
+  const m = String((e && (e.message || e.code)) || '');
+  return /gp_tour_visites/.test(m) && /(does not exist|schema cache|not find)/i.test(m) || (e && (e.code === '42P01' || e.code === 'PGRST205'));
+}
+
+async function renderTour(){
+  const box = document.getElementById('tour-content');
+  if(!box) return;
+  box.innerHTML = '<div class="page-sub">Chargement…</div>';
+  try{
+    if(!GP_CLIENTS.length && typeof loadClients === 'function') await loadClients();
+    await _tourCharger();
+  }catch(e){
+    box.innerHTML = `<div class="card" style="border-left:4px solid var(--red)">
+      <div class="card-title"><div class="ct-left"><span>⚠️ Le SADARI Tour ne peut pas s'ouvrir</span></div></div>
+      <div style="font-size:13px">${_tourTableManque(e)
+        ? "La table <b>gp_tour_visites</b> n'existe pas encore dans la base. Il faut passer le SQL de création une fois."
+        : 'Raison : ' + _tourEsc((e && e.message) || e)}</div></div>`;
+    return;
+  }
+  _tourAfficher();
+}
+
+function _tourAfficher(){
+  const box = document.getElementById('tour-content');
+  if(!box) return;
+  const cal = tourCalendrier(TOUR_DEBUT, TOUR_NB_SEMAINES);
+  const auj = _tourAujourdhui();
+  const cour = tourSemaineCourante(auj, cal);
+  const ong = (k, lbl) => `<button class="btn ${TOUR_ONGLET === k ? 'btn-g' : 'btn-out'} btn-sm" onclick="tourOnglet('${k}')">${lbl}</button>`;
+  box.innerHTML = _tourCarteSemaine(cour, cal, auj)
+    + `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 10px">
+        ${ong('cal', '📅 Calendrier')}${ong('visites', '📝 Visites faites')}${ong('bord', '📊 Tableau de bord')}
+        <button class="btn btn-out btn-sm" style="margin-left:auto" onclick="tourOuvrirFiche(null)">➕ Nouvelle visite</button>
+      </div>`
+    + (TOUR_ONGLET === 'visites' ? _tourVueVisites() : TOUR_ONGLET === 'bord' ? _tourVueBord() : _tourVueCalendrier(cal, cour));
+}
+
+function tourOnglet(k){ TOUR_ONGLET = k; _tourAfficher(); }
+
+function _tourVisitesSemaine(s){
+  return TOUR_VISITES.filter(v => v.date_prevue >= s.lundi && v.date_prevue <= s.dimanche);
+}
+
+// La visite A (avec essai accepté) que la semaine C doit revoir.
+function _tourVisiteARevoir(s, cal){
+  if(!s || s.type !== 'C' || !s.retourDe) return null;
+  const sa = cal[s.retourDe - 1];
+  if(!sa) return null;
+  return _tourVisitesSemaine(sa).find(v => v.essai_accepte) || _tourVisitesSemaine(sa).find(v => v.type === 'A') || null;
+}
+
+function _tourBadgeStatut(v){
+  const m = { prevue: ['bdg-b', 'prévue'], faite: ['bdg-g', 'faite'], reportee: ['bdg-gold', 'reportée'], annulee: ['bdg-r', 'annulée'] };
+  const x = m[v.statut] || ['bdg-b', v.statut || '?'];
+  return `<span class="badge ${x[0]}" style="font-size:10px">${x[1]}</span>`;
+}
+
+function _tourCarteSemaine(s, cal, auj){
+  if(!s) return '';
+  const t = TOUR_TYPES[s.type];
+  const vs = _tourVisitesSemaine(s);
+  const avant = auj < TOUR_DEBUT;
+  const revoir = _tourVisiteARevoir(s, cal);
+  const lignes = vs.length
+    ? vs.map(v => `<div style="display:flex;align-items:center;gap:8px;margin-top:6px">
+          ${_tourBadgeStatut(v)} <b>${_tourEsc(v.eleveur_nom || '—')}</b>
+          <span style="color:var(--textm);font-size:12px">${_tourEsc(v.localite || '')}</span>
+          <button class="btn btn-g btn-sm" style="margin-left:auto" onclick="tourOuvrirFiche('${v.id}')">${v.statut === 'faite' ? 'Ouvrir' : 'Commencer la visite'}</button></div>`).join('')
+    : `<div style="margin-top:8px;color:var(--textm);font-size:13px">Aucune ferme choisie pour cette semaine.</div>
+       <button class="btn btn-g btn-sm" style="margin-top:8px" onclick="tourOuvrirFiche(null,${s.semaine})">➕ Choisir la ferme</button>`;
+  return `<div class="card" style="border-left:4px solid var(--blue)">
+    <div class="card-title"><div class="ct-left"><span>${avant ? '🚀 Premier lundi' : '📍 Cette semaine'} — semaine ${s.semaine}</span></div></div>
+    <div style="font-size:15px"><b>${t.ic} ${t.lbl}</b> · guide ${t.guide}</div>
+    <div style="font-size:13px;color:var(--textm);margin-top:2px">
+      Visite le <b>${_tourDate(s.lundi)}</b>${s.ferie ? ` — <span style="color:var(--orange)">férié (${s.ferie}) : visite le mardi</span>` : ''}
+      · vidéo le <b>${_tourDate(s.dimanche)}</b></div>
+    ${s.type === 'C' ? `<div style="font-size:13px;margin-top:4px">⚖️ Retour chez : <b>${revoir ? _tourEsc(revoir.eleveur_nom) : "l'éleveur de l'essai de la semaine " + s.retourDe}</b></div>` : ''}
+    ${lignes}</div>`;
+}
+
+function _tourVueCalendrier(cal, cour){
+  // Des lignes souples plutôt qu'un tableau : sur un téléphone, 5 colonnes
+  // débordaient et élargissaient toute la page.
+  let mois = '';
+  return '<div class="card" style="padding:6px 10px">' + cal.map(s => {
+    const t = TOUR_TYPES[s.type];
+    const vs = _tourVisitesSemaine(s);
+    const revoir = _tourVisiteARevoir(s, cal);
+    const actuelle = cour && cour.semaine === s.semaine;
+    const m = new Date(s.lundi + 'T12:00:00').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+    const entete = m !== mois ? `<div style="font-weight:700;color:var(--blue);margin:12px 0 4px;text-transform:capitalize">${m}</div>` : '';
+    mois = m;
+    const fermes = vs.length
+      ? vs.map(v => `<a href="javascript:void(0)" onclick="tourOuvrirFiche('${v.id}')" style="display:inline-flex;gap:4px;align-items:center;margin:2px 6px 2px 0">${_tourEsc(v.eleveur_nom || '—')} ${_tourBadgeStatut(v)}</a>`).join('')
+      : `<button class="btn btn-out btn-sm" onclick="tourOuvrirFiche(null,${s.semaine})">➕ Ferme</button>`;
+    return entete + `<div style="display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;padding:8px 6px;border-bottom:1px solid var(--border);${actuelle ? 'background:rgba(96,165,250,.14);border-radius:6px;' : ''}">
+      <div style="min-width:150px;flex:1">
+        <div style="font-size:13px"><b>S${s.semaine}</b> · lun. ${_tourDate(s.lundi)} · ${t.ic} ${t.lbl}</div>
+        <div style="font-size:11px;color:var(--textm)">vidéo le ${_tourDate(s.dimanche)}${s.type === 'C' ? ' · essai de la sem. ' + s.retourDe + (revoir ? ' : ' + _tourEsc(revoir.eleveur_nom) : '') : ''}${s.ferie ? ` · <span style="color:var(--orange)">${s.ferie} : visite le mardi</span>` : ''}</div>
+      </div>
+      <div style="font-size:13px">${fermes}</div></div>`;
+  }).join('') + '</div>';
+}
+
+function _tourVueVisites(){
+  const faites = TOUR_VISITES.filter(v => v.statut === 'faite')
+    .sort((a, b) => String(b.date_prevue).localeCompare(String(a.date_prevue)));
+  if(!faites.length) return '<div class="card"><div class="page-sub">Aucune visite faite pour le moment.</div></div>';
+  return faites.map(v => {
+    const t = TOUR_TYPES[v.type] || { ic: '', lbl: v.type };
+    const objs = (Array.isArray(v.objections) ? v.objections : [])
+      .map(o => `<span class="badge bdg-gold" style="font-size:10px;margin:2px 4px 0 0">${_tourEsc(o.cat)}</span>`).join('');
+    const vid = v.video_url
+      ? `🎥 <a href="${_tourEsc(v.video_url)}" target="_blank" rel="noopener">vidéo</a> · ${Number(v.vues) || 0} vues · ${Number(v.messages_wa) || 0} messages · ${Number(v.sacs_video) || 0} sacs`
+      : '<span style="color:var(--textm)">Pas encore de vidéo</span>';
+    return `<div class="card" style="margin-bottom:8px">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <b>${_tourDate(v.date_prevue)}</b> · ${t.ic} ${t.lbl} · <b>${_tourEsc(v.eleveur_nom || '—')}</b>
+        <span style="color:var(--textm);font-size:12px">${_tourEsc(v.localite || '')}</span>
+        ${v.autorisation ? '' : '<span class="badge bdg-r" style="font-size:10px">sans autorisation : ne pas publier</span>'}
+      </div>
+      <div style="margin-top:4px">${objs}</div>
+      <div style="font-size:12px;margin-top:6px">${vid}</div>
+      <div style="display:flex;gap:6px;margin-top:8px">
+        <button class="btn btn-out btn-sm" onclick="tourOuvrirFiche('${v.id}')">📝 Fiche</button>
+        <button class="btn btn-out btn-sm" onclick="tourOuvrirVideo('${v.id}')">🎥 Vidéo</button>
+      </div></div>`;
+  }).join('');
+}
+
+function _tourVueBord(){
+  const b = tourBilan(TOUR_VISITES);
+  const kpi = (lbl, val, sub) => `<div class="card" style="flex:1;min-width:140px;margin:0">
+      <div style="font-size:12px;color:var(--textm)">${lbl}</div>
+      <div style="font-size:24px;font-weight:700;color:var(--blue)">${val}</div>
+      ${sub ? `<div style="font-size:11px;color:var(--textm)">${sub}</div>` : ''}</div>`;
+  const max = b.classement.length ? b.classement[0].n : 1;
+  const barres = b.classement.length
+    ? b.classement.map(x => `<div style="margin:6px 0">
+        <div style="display:flex;justify-content:space-between;font-size:13px"><span>${_tourEsc(x.cat)}</span><b>${x.n}</b></div>
+        <div style="background:var(--border);border-radius:4px;height:10px"><div style="width:${Math.round(100 * x.n / max)}%;background:var(--blue);height:10px;border-radius:4px"></div></div></div>`).join('')
+    : '<div class="page-sub">Aucune raison notée pour le moment.</div>';
+  const paroles = b.paroles.slice(0, 8).map(p => `<div style="border-left:3px solid var(--gold);padding:4px 8px;margin:6px 0;font-size:13px">
+      « ${_tourEsc(p.texte)} »<div style="font-size:11px;color:var(--textm)">${_tourEsc(p.eleveur || '')} · ${_tourEsc(p.cat)} · ${_tourDate(p.date)}</div></div>`).join('');
+  return `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+      ${kpi('Visites faites', b.faites, `🐇 ${b.parType.A} non-clients · 🎁 ${b.parType.B} clients · 🐟 ${b.parType.D} pisciculteurs · ⚖️ ${b.parType.C} retours`)}
+      ${kpi('Essais acceptés', b.essaisAcceptes, `sur ${b.essaisProposes} proposés`)}
+      ${kpi('Vidéos publiées', b.videos, `${b.vues} vues · ${b.messages} messages WhatsApp`)}
+      ${kpi('Sacs vendus grâce aux vidéos', b.sacs, 'déclarés par l\'équipe')}
+    </div>
+    <div class="card"><div class="card-title"><div class="ct-left"><span>Pourquoi les éleveurs ne prennent pas SADARI</span></div></div>${barres}</div>
+    ${paroles ? `<div class="card"><div class="card-title"><div class="ct-left"><span>Ce qu'ils ont dit, mot pour mot</span></div></div>${paroles}</div>` : ''}`;
+}
+
+// ── Fiche de visite ───────────────────────────────────────────────
+
+function _tourModal(){
+  let m = document.getElementById('tour-modal');
+  if(!m){
+    m = document.createElement('div');
+    m.id = 'tour-modal';
+    m.style.cssText = 'display:none;position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.6);align-items:flex-start;justify-content:center;padding:12px;overflow-y:auto';
+    m.onclick = e => { if(e.target === m) tourFermerFiche(); };
+    document.body.appendChild(m);
+  }
+  return m;
+}
+
+function tourFermerFiche(){
+  const m = document.getElementById('tour-modal');
+  if(m){ m.style.display = 'none'; m.innerHTML = ''; }
+  TOUR_FICHE = null;
+}
+
+function tourOuvrirFiche(id, semaine){
+  const cal = tourCalendrier(TOUR_DEBUT, TOUR_NB_SEMAINES);
+  let v;
+  if(id){
+    const src = TOUR_VISITES.find(x => x.id === id);
+    if(!src){ notify('Visite introuvable : rechargez la page.', 'r'); return; }
+    v = JSON.parse(JSON.stringify(src));
+    v._nouvelle = false;
+  }else{
+    const s = semaine ? cal[semaine - 1] : tourSemaineCourante(_tourAujourdhui(), cal);
+    const type = s ? s.type : 'A';
+    v = { id: _tourUuid(), _nouvelle: true, type, date_prevue: s ? (s.ferie ? tourAjouterJours(s.lundi, 1) : s.lundi) : _tourAujourdhui(),
+          statut: 'prevue', espece: type === 'D' ? 'poisson' : 'lapin', objections: [], reponses: [] };
+    // Une semaine C reprend l'éleveur de l'essai.
+    const revoir = s && _tourVisiteARevoir(s, cal);
+    if(revoir){
+      Object.assign(v, { essai_de: revoir.id, client_id: revoir.client_id, eleveur_nom: revoir.eleveur_nom,
+        telephone: revoir.telephone, localite: revoir.localite, espece: revoir.espece, effectif: revoir.effectif });
+    }
+  }
+  if(!Array.isArray(v.objections)) v.objections = [];
+  if(!Array.isArray(v.reponses)) v.reponses = [];
+  TOUR_FICHE = v;
+  _tourDessinerFiche();
+  const m = _tourModal(); m.style.display = 'flex'; m.scrollTop = 0;
+}
+
+function _tourDessinerFiche(){
+  const v = TOUR_FICHE;
+  if(!v) return;
+  const m = _tourModal();
+  const opt = (val, lbl, cur) => `<option value="${val}" ${cur === val ? 'selected' : ''}>${lbl}</option>`;
+  const qs = TOUR_QUESTIONS[v.type] || [];
+  const rep = q => { const r = v.reponses.find(x => x.q === q); return r ? r.r : ''; };
+  const cli = v.client_id ? (GP_CLIENTS || []).find(c => String(c.id) === String(v.client_id)) : null;
+  const essaisPossibles = TOUR_VISITES.filter(x => x.statut === 'faite' && x.essai_accepte && x.id !== v.id);
+  const objs = v.objections.map((o, i) => `<div style="display:flex;gap:6px;align-items:flex-start;margin:4px 0;font-size:13px">
+      <span class="badge bdg-gold" style="font-size:11px;white-space:nowrap">${_tourEsc(o.cat)}</span>
+      <span style="flex:1">${o.texte ? '« ' + _tourEsc(o.texte) + ' »' : '<i style="color:var(--textm)">sans ses mots</i>'}</span>
+      <button class="btn btn-out btn-sm" onclick="tourRetirerRaison(${i})">✕</button></div>`).join('');
+  const etoile = '<span style="color:var(--red)">*</span>';
+  m.innerHTML = `<div class="card" style="width:100%;max-width:680px;margin:0 auto">
+    <div class="card-title"><div class="ct-left"><span>${v._nouvelle ? '➕ Nouvelle visite' : '📝 Fiche de visite'}</span></div>
+      <button class="btn btn-out btn-sm" onclick="tourFermerFiche()">✕</button></div>
+
+    <div class="fg2">
+      <div class="fr" id="trw_type"><label>Type de visite ${etoile}</label>
+        <select id="tr_type" onchange="tourChangerType(this.value)">
+          ${Object.keys(TOUR_TYPES).map(k => opt(k, TOUR_TYPES[k].ic + ' ' + k + ' — ' + TOUR_TYPES[k].lbl, v.type)).join('')}
+        </select></div>
+      <div class="fr" id="trw_date"><label>Date de la visite ${etoile}</label>
+        <input type="date" id="tr_date" value="${_tourEsc(v.date_prevue || '')}"></div>
+    </div>
+
+    <div style="font-weight:700;color:var(--blue);margin:12px 0 4px">👤 L'éleveur</div>
+    <div class="fr"><label>Déjà client SADARI ? Cherchez-le (sinon laissez vide)</label>
+      <input type="text" id="tr_cli" list="tr_cli_liste" placeholder="Nom ou téléphone du client" value="${cli ? _tourEsc(cli.nom) : ''}" onchange="tourChoisirClient(this.value)">
+      <datalist id="tr_cli_liste">${(GP_CLIENTS || []).slice(0, 2000).map(c => `<option value="${_tourEsc(c.nom)}">${_tourEsc(c.telephone || c.tel || '')}</option>`).join('')}</datalist>
+      ${cli ? `<div style="font-size:12px;margin-top:4px">✅ Client lié · 🎁 ${Number(cli.points_fidelite) || 0} points de fidélité
+          ${typeof ouvrirCarteClient === 'function' ? `<button class="btn btn-out btn-sm" style="margin-left:6px" onclick="ouvrirCarteClient('${_tourEsc(cli.id)}')">🎁 Sa carte de fidélité</button>` : ''}
+          <button class="btn btn-out btn-sm" onclick="tourChoisirClient('')">Délier</button></div>` : ''}
+    </div>
+    <div class="fg2">
+      <div class="fr" id="trw_nom"><label>Nom de l'éleveur ou de la ferme ${etoile}</label><input type="text" id="tr_nom" value="${_tourEsc(v.eleveur_nom || '')}"></div>
+      <div class="fr"><label>Téléphone</label><input type="tel" id="tr_tel" value="${_tourEsc(v.telephone || '')}"></div>
+    </div>
+    <div class="fg2">
+      <div class="fr"><label>Localité</label><input type="text" id="tr_loc" value="${_tourEsc(v.localite || '')}"></div>
+      <div class="fr"><label>Élevage</label><select id="tr_esp">${opt('lapin', '🐇 Lapin', v.espece)}${opt('poisson', '🐟 Poisson', v.espece)}</select></div>
+    </div>
+    <div class="fg2">
+      <div class="fr"><label>Nombre de lapines / de poissons</label><input type="number" min="0" id="tr_eff" value="${v.effectif != null ? _tourEsc(v.effectif) : ''}"></div>
+      <div class="fr"><label>Aliment donné aujourd'hui</label><select id="tr_ali">
+        ${opt('', '—', v.aliment_actuel || '')}${opt('sadari', 'SADARI', v.aliment_actuel)}${opt('autre', 'Un autre aliment', v.aliment_actuel)}${opt('maison', 'Fait maison', v.aliment_actuel)}</select></div>
+    </div>
+    ${v.type === 'C' ? `<div class="fr"><label>Essai revu (visite d'origine)</label><select id="tr_essai_de">
+        ${opt('', '—', v.essai_de || '')}${essaisPossibles.map(x => opt(x.id, _tourDate(x.date_prevue) + ' · ' + (x.eleveur_nom || ''), v.essai_de)).join('')}</select></div>` : ''}
+
+    <label style="display:flex;gap:8px;align-items:center;margin:12px 0 2px;font-size:14px">
+      <input type="checkbox" id="tr_aut" ${v.autorisation ? 'checked' : ''} onchange="document.getElementById('tr_aut_msg').style.display=this.checked?'none':'block'">
+      <b>Autorisation de tournage signée</b></label>
+    <div id="tr_aut_msg" style="display:${v.autorisation ? 'none' : 'block'};color:var(--red);font-size:12px">Sans autorisation signée, on ne filme pas et on ne publie rien.</div>
+
+    <div style="font-weight:700;color:var(--blue);margin:14px 0 4px">🎤 Les questions (guide ${TOUR_TYPES[v.type] ? TOUR_TYPES[v.type].guide : ''})</div>
+    ${qs.map((q, i) => `<div class="fr"><label>${i + 1}. ${_tourEsc(q)}</label>
+      <textarea id="tr_q${i}" rows="2" style="width:100%">${_tourEsc(rep(q))}</textarea></div>`).join('')}
+
+    <div style="font-weight:700;color:var(--blue);margin:14px 0 4px">🧭 Ses raisons ${v.type === 'B' ? '(ce que SADARI peut améliorer)' : '(pourquoi pas SADARI)'}</div>
+    <div id="tr_objs">${objs || '<div style="font-size:12px;color:var(--textm)">Aucune raison notée.</div>'}</div>
+    <div class="fg2" style="margin-top:6px">
+      <div class="fr"><select id="tr_obj_cat">${TOUR_RAISONS.map(r => `<option>${r}</option>`).join('')}</select></div>
+      <div class="fr"><input type="text" id="tr_obj_txt" placeholder="Ce qu'il a dit, mot pour mot"></div>
+    </div>
+    <button class="btn btn-out btn-sm" onclick="tourAjouterRaison()">➕ Ajouter cette raison</button>
+
+    ${(v.type === 'A' || v.type === 'D') ? `<div style="font-weight:700;color:var(--blue);margin:14px 0 4px">⚖️ L'essai</div>
+      <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tr_ess_p" ${v.essai_propose ? 'checked' : ''}> Essai proposé</label>
+      <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="tr_ess_a" ${v.essai_accepte ? 'checked' : ''}> Essai accepté (retour dans 7 semaines)</label>
+      <div style="font-size:12px;color:var(--textm)">Les pesées et les sacs offerts arrivent à l'étape 2. En attendant, notez les poids dans les notes.</div>` : ''}
+
+    <div class="fr" style="margin-top:12px"><label>Notes</label><textarea id="tr_notes" rows="3" style="width:100%">${_tourEsc(v.notes || '')}</textarea></div>
+
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
+      <button class="btn btn-g" id="tr_btn_faite" onclick="tourEnregistrer('faite')">✅ Visite faite</button>
+      <button class="btn btn-out" id="tr_btn_prevue" onclick="tourEnregistrer('prevue')">📅 Planifier seulement</button>
+      ${!v._nouvelle ? `<button class="btn btn-out btn-sm" onclick="tourEnregistrer('reportee')">↪ Reportée</button>
+        <button class="btn btn-out btn-sm" style="color:var(--red)" onclick="tourSupprimer()">🗑 Supprimer</button>` : ''}
+    </div></div>`;
+}
+
+// Garde ce qui est déjà tapé avant de redessiner la fiche (changement de
+// type, ajout d'une raison…) : sinon tout ce qui est écrit disparaît.
+function _tourLireFiche(){
+  const v = TOUR_FICHE;
+  if(!v) return null;
+  const g = id => { const el = document.getElementById(id); return el ? el.value : undefined; };
+  const c = id => { const el = document.getElementById(id); return el ? el.checked : undefined; };
+  v.type = g('tr_type') || v.type;
+  v.date_prevue = g('tr_date') || '';
+  v.eleveur_nom = (g('tr_nom') || '').trim();
+  v.telephone = (g('tr_tel') || '').trim() || null;
+  v.localite = (g('tr_loc') || '').trim() || null;
+  v.espece = g('tr_esp') || v.espece;
+  const eff = g('tr_eff');
+  v.effectif = eff === '' || eff == null ? null : Math.max(0, parseInt(eff, 10) || 0);
+  v.aliment_actuel = g('tr_ali') || null;
+  if(g('tr_essai_de') !== undefined) v.essai_de = g('tr_essai_de') || null;
+  if(c('tr_aut') !== undefined) v.autorisation = !!c('tr_aut');
+  if(c('tr_ess_p') !== undefined) v.essai_propose = !!c('tr_ess_p');
+  if(c('tr_ess_a') !== undefined) v.essai_accepte = !!c('tr_ess_a');
+  if(v.essai_accepte) v.essai_propose = true;
+  v.notes = (g('tr_notes') || '').trim() || null;
+  // Réponses : on garde aussi celles d'un autre type de visite déjà remplies.
+  (TOUR_QUESTIONS[v.type] || []).forEach((q, i) => {
+    const r = g('tr_q' + i);
+    if(r === undefined) return;
+    const t = String(r).trim();
+    const k = v.reponses.findIndex(x => x.q === q);
+    if(t){ if(k >= 0) v.reponses[k].r = t; else v.reponses.push({ q, r: t }); }
+    else if(k >= 0) v.reponses.splice(k, 1);
+  });
+  return v;
+}
+
+function tourChangerType(t){
+  _tourLireFiche();
+  TOUR_FICHE.type = t;
+  if(t === 'D') TOUR_FICHE.espece = 'poisson';
+  _tourDessinerFiche();
+}
+
+function tourChoisirClient(saisie){
+  _tourLireFiche();
+  const s = String(saisie || '').trim().toLowerCase();
+  if(!s){ TOUR_FICHE.client_id = null; _tourDessinerFiche(); return; }
+  const chiffres = s.replace(/\D/g, '');
+  const c = (GP_CLIENTS || []).find(x => String(x.nom || '').trim().toLowerCase() === s)
+    || (chiffres.length >= 8 ? (GP_CLIENTS || []).find(x => String(x.telephone || x.tel || '').replace(/\D/g, '').endsWith(chiffres.slice(-8))) : null);
+  if(!c){ notify("Ce client n'est pas dans la liste : remplissez simplement le nom ci-dessous.", 'gold'); return; }
+  TOUR_FICHE.client_id = String(c.id);
+  TOUR_FICHE.eleveur_nom = c.nom || TOUR_FICHE.eleveur_nom;
+  TOUR_FICHE.telephone = c.telephone || c.tel || TOUR_FICHE.telephone;
+  TOUR_FICHE.localite = c.localisation || c.loc || TOUR_FICHE.localite;
+  TOUR_FICHE.aliment_actuel = 'sadari';
+  _tourDessinerFiche();
+}
+
+function tourAjouterRaison(){
+  _tourLireFiche();
+  const cat = document.getElementById('tr_obj_cat')?.value || 'Autre';
+  const texte = (document.getElementById('tr_obj_txt')?.value || '').trim();
+  TOUR_FICHE.objections.push({ cat, texte });
+  _tourDessinerFiche();
+}
+
+function tourRetirerRaison(i){
+  _tourLireFiche();
+  TOUR_FICHE.objections.splice(i, 1);
+  _tourDessinerFiche();
+}
+
+// Chaque champ manquant passe en rouge, avec la phrase de ce qu'il faut y
+// mettre, et l'écran descend au premier.
+function _tourSignalerManquants(liste, titre){
+  document.querySelectorAll('#tour-modal .tr-manque').forEach(x => x.remove());
+  document.querySelectorAll('#tour-modal [data-tr-rouge]').forEach(x => { x.style.borderColor = ''; x.removeAttribute('data-tr-rouge'); });
+  liste.forEach(({ id, msg }) => {
+    const champ = document.getElementById(id);
+    if(!champ) return;
+    champ.style.borderColor = 'var(--red)'; champ.setAttribute('data-tr-rouge', '1');
+    const p = document.createElement('div');
+    p.className = 'tr-manque'; p.style.cssText = 'color:var(--red);font-size:12px;margin-top:3px'; p.textContent = msg;
+    champ.insertAdjacentElement('afterend', p);
+  });
+  if(liste.length){
+    const premier = document.getElementById(liste[0].id);
+    if(premier){ premier.scrollIntoView({ behavior: 'smooth', block: 'center' }); try{ premier.focus(); }catch(_){} }
+    notify(titre || ('Il manque ' + (liste.length > 1 ? liste.length + ' informations' : 'une information') + ' (en rouge).'), 'r');
+  }
+}
+
+var TOUR_ENVOI = false;
+
+async function tourEnregistrer(statut){
+  if(TOUR_ENVOI) return;
+  const v = _tourLireFiche();
+  if(!v) return;
+  const manque = [];
+  if(!v.type) manque.push({ id: 'tr_type', msg: 'Choisissez le type de visite.' });
+  if(!v.date_prevue) manque.push({ id: 'tr_date', msg: 'Indiquez la date de la visite.' });
+  if(!v.eleveur_nom) manque.push({ id: 'tr_nom', msg: "Écrivez le nom de l'éleveur ou de la ferme." });
+  if(manque.length){ _tourSignalerManquants(manque); return; }
+  if(statut === 'faite' && v.date_prevue > _tourAujourdhui()){
+    _tourSignalerManquants([{ id: 'tr_date', msg: "Une visite faite ne peut pas être dans le futur : mettez la date du jour où elle a eu lieu, ou cliquez « Planifier seulement »." }], 'Cette date est dans le futur (en rouge).');
+    return;
+  }
+  const ligne = {
+    id: v.id, admin_id: GP_ADMIN_ID, type: v.type, date_prevue: v.date_prevue, statut,
+    date_visite: statut === 'faite' ? v.date_prevue : null,
+    client_id: v.client_id || null, eleveur_nom: v.eleveur_nom, telephone: v.telephone, localite: v.localite,
+    espece: v.espece || null, effectif: v.effectif, aliment_actuel: v.aliment_actuel,
+    autorisation: !!v.autorisation, reponses: v.reponses, objections: v.objections,
+    essai_propose: !!v.essai_propose, essai_accepte: !!v.essai_accepte, essai_de: v.essai_de || null,
+    notes: v.notes, updated_at: new Date().toISOString(),
+  };
+  TOUR_ENVOI = true;
+  try{
+    let error;
+    if(v._nouvelle){
+      ligne.cree_par = GP_USER?.id || null;
+      ({ error } = await SB.from('gp_tour_visites').insert(ligne));
+      // L'identifiant est fixé à l'ouverture de la fiche : si le même envoi
+      // part deux fois (réseau qui renvoie), la base refuse le second. Ce
+      // refus veut dire « déjà enregistré », pas « échec ».
+      if(error && error.code === '23505'){
+        ({ error } = await SB.from('gp_tour_visites').update(ligne).eq('id', v.id).eq('admin_id', GP_ADMIN_ID));
+      }
+    }else{
+      ({ error } = await SB.from('gp_tour_visites').update(ligne).eq('id', v.id).eq('admin_id', GP_ADMIN_ID));
+    }
+    if(error) throw error;
+    notify(statut === 'faite' ? '✅ Visite enregistrée' : statut === 'reportee' ? 'Visite marquée reportée' : '📅 Visite planifiée');
+    tourFermerFiche();
+    await renderTour();
+  }catch(e){
+    notify("La visite n'est pas enregistrée : " + ((e && e.message) || e), 'r');
+  }finally{
+    TOUR_ENVOI = false;
+  }
+}
+
+async function tourSupprimer(){
+  const v = TOUR_FICHE;
+  if(!v || v._nouvelle) return;
+  if(!confirm('Supprimer la visite chez « ' + (v.eleveur_nom || '') + ' » ?')) return;
+  const { error } = await SB.from('gp_tour_visites').update({ deleted_at: new Date().toISOString() })
+    .eq('id', v.id).eq('admin_id', GP_ADMIN_ID);
+  if(error){ notify("La visite n'est pas supprimée : " + error.message, 'r'); return; }
+  notify('Visite supprimée');
+  tourFermerFiche();
+  await renderTour();
+}
+
+// ── Vidéo d'une visite ────────────────────────────────────────────
+
+function tourOuvrirVideo(id){
+  const v = TOUR_VISITES.find(x => x.id === id);
+  if(!v){ notify('Visite introuvable : rechargez la page.', 'r'); return; }
+  const cal = tourCalendrier(TOUR_DEBUT, TOUR_NB_SEMAINES);
+  const s = tourSemaineDe(v.date_prevue, cal);
+  const m = _tourModal();
+  m.innerHTML = `<div class="card" style="width:100%;max-width:520px;margin:40px auto 0">
+    <div class="card-title"><div class="ct-left"><span>🎥 Vidéo — ${_tourEsc(v.eleveur_nom || '')}</span></div>
+      <button class="btn btn-out btn-sm" onclick="tourFermerFiche()">✕</button></div>
+    ${v.autorisation ? '' : '<div style="color:var(--red);font-size:13px;margin-bottom:8px">⚠️ Pas d\'autorisation signée pour cette visite : ne publiez pas.</div>'}
+    <div class="fr" id="trw_vurl"><label>Lien de la vidéo</label><input type="url" id="tv_url" placeholder="https://youtu.be/…" value="${_tourEsc(v.video_url || '')}"></div>
+    <div class="fr"><label>Date de publication</label><input type="date" id="tv_date" value="${_tourEsc(v.video_date || (s ? s.dimanche : ''))}"></div>
+    <div style="font-size:12px;color:var(--textm);margin:6px 0">À remplir 7 jours après la publication :</div>
+    <div class="fg2">
+      <div class="fr"><label>Vues</label><input type="number" min="0" id="tv_vues" value="${v.vues != null ? v.vues : ''}"></div>
+      <div class="fr"><label>Messages WhatsApp reçus</label><input type="number" min="0" id="tv_msg" value="${v.messages_wa != null ? v.messages_wa : ''}"></div>
+    </div>
+    <div class="fr"><label>Sacs vendus grâce à la vidéo</label><input type="number" min="0" id="tv_sacs" value="${v.sacs_video != null ? v.sacs_video : ''}"></div>
+    <button class="btn btn-g" style="margin-top:10px" onclick="tourEnregistrerVideo('${v.id}')">Enregistrer</button></div>`;
+  m.style.display = 'flex';
+}
+
+async function tourEnregistrerVideo(id){
+  const g = x => document.getElementById(x)?.value;
+  const n = x => { const t = g(x); return t === '' || t == null ? null : Math.max(0, parseInt(t, 10) || 0); };
+  const url = String(g('tv_url') || '').trim();
+  if(url && !/^https?:\/\//i.test(url)){
+    _tourSignalerManquants([{ id: 'tv_url', msg: 'Collez le lien complet, qui commence par https://' }], 'Le lien de la vidéo est incomplet (en rouge).');
+    return;
+  }
+  const maj = { video_url: url || null, video_date: g('tv_date') || null, vues: n('tv_vues'),
+                messages_wa: n('tv_msg'), sacs_video: n('tv_sacs'), updated_at: new Date().toISOString() };
+  const { error } = await SB.from('gp_tour_visites').update(maj).eq('id', id).eq('admin_id', GP_ADMIN_ID);
+  if(error){ notify("La vidéo n'est pas enregistrée : " + error.message, 'r'); return; }
+  notify('🎥 Vidéo enregistrée');
+  tourFermerFiche();
+  await renderTour();
+}
+
+if(typeof PAGE_RENDERERS !== 'undefined'){
+  PAGE_RENDERERS.tour = renderTour;
+}

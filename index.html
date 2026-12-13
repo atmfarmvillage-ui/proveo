@@ -237,6 +237,7 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
   <div class="nav-sect">🎯 Direction</div>
   <div class="nav-item" onclick="showGP('directeur')" data-page="directeur" data-roles="admin,daf,directeur"><span class="nav-icon">🎯</span>Directeur Stratégique</div>
   <div class="nav-item" onclick="showGP('marketing')" data-page="marketing" data-roles="admin,secretaire"><span class="nav-icon">📈</span>Directeur Marketing IA</div>
+  <div class="nav-item" onclick="showGP('tour')" data-page="tour" data-roles="admin,directeur,commercial,secretaire"><span class="nav-icon">🎥</span>SADARI Tour</div>
   <div class="nav-item" onclick="showGP('avis')" data-page="avis" data-roles="admin,daf,directeur"><span class="nav-icon">💬</span>Avis &amp; réclamations <span id="nav-badge-avis" class="nav-badge" style="display:none">0</span></div>
   <div class="nav-item" onclick="showGP('mes_rapports')" data-page="mes_rapports" data-roles="directeur"><span class="nav-icon">📝</span>Mon rapport du jour</div>
 
@@ -1420,6 +1421,13 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
     </div>
   </div>
 
+</div>
+
+<!-- SADARI TOUR : visite le lundi, vidéo le dimanche (js/tour.js) -->
+<div class="page" id="page-tour">
+  <div class="page-title">🎥 SADARI Tour 2027</div>
+  <div class="page-sub">Une ferme visitée chaque lundi · une vidéo chaque dimanche · lapin et poisson</div>
+  <div id="tour-content"></div>
 </div>
 
 <!-- SUIVI & APPELS -->
@@ -4046,6 +4054,7 @@ try{
 <script src="js/reappro.js?v=2.26.1"></script>
 <script src="js/ia.js?v=2.26.1"></script>
 <script src="js/marketing.js?v=2.27.0"></script>
+<script src="js/tour.js?v=1.0.0"></script>
 <script src="js/commissions.js?v=2.28.0"></script>
 <script src="js/emprunts.js?v=2.28.0"></script>
 <script src="js/nutrition.js?v=2.32.0"></script>
