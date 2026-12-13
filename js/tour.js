@@ -401,14 +401,27 @@ async function _tourAfficherRappel(){
   let html;
   if(!pushIsSupported()) html = "🔕 Ce téléphone ou ce navigateur ne reçoit pas les rappels. Sur iPhone, ajoutez d'abord PROVENDA à l'écran d'accueil.";
   else if(pushGetStatus() === 'denied') html = '🔕 Les notifications sont bloquées : autorisez-les dans les réglages du navigateur pour recevoir le rappel du vendredi.';
-  else if(pushGetStatus() === 'granted' && await pushIsSubscribed()) html = '🔔 Rappel activé sur cet appareil : chaque vendredi à 7 h, la visite du lundi.';
+  else if(pushGetStatus() === 'granted' && await pushEnBase()) html = `🔔 Rappel activé sur cet appareil : chaque vendredi à 7 h, la visite du lundi.
+      <button class="btn btn-out btn-sm" onclick="tourTesterRappel()">Envoyer un essai</button>
+      <button class="btn btn-out btn-sm" onclick="tourActiverRappel(true)">Refaire l'abonnement</button> <span id="tour-essai"></span>`;
   else html = '🔔 Recevoir chaque vendredi à 7 h la visite du lundi ? <button class="btn btn-g btn-sm" onclick="tourActiverRappel()">Activer le rappel</button>';
   z.innerHTML = `<div style="font-size:12px;color:var(--textm);margin:8px 2px 0">${html}</div>`;
 }
 
-async function tourActiverRappel(){
-  await pushEnable();          // dit lui-même ce qui ne va pas
+async function tourActiverRappel(refaire){
+  await pushEnable({ refaire: !!refaire });          // dit lui-même ce qui ne va pas
   await _tourAfficherRappel();
+}
+
+async function tourTesterRappel(){
+  const z = document.getElementById('tour-essai');
+  if(z) z.textContent = 'Envoi…';
+  const r = await pushTester();
+  const txt = r.erreur ? `❌ L'essai n'est pas parti : ${r.erreur}`
+    : r.sent > 0 ? `✅ Envoyé à ${r.sent} appareil(s)${r.failed ? `, échec sur ${r.failed} autre(s)` : ''}. La notification doit apparaître.`
+    : r.total > 0 ? "❌ Échec : touchez « Refaire l'abonnement », puis réessayez."
+    : "❌ Aucun appareil abonné à votre compte : touchez « Refaire l'abonnement ».";
+  if(z) z.textContent = txt;
 }
 
 function tourOnglet(k){ TOUR_ONGLET = k; _tourAfficher(); }
