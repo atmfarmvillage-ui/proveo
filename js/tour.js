@@ -382,11 +382,33 @@ function _tourAfficher(){
   const cour = tourSemaineCourante(auj, cal);
   const ong = (k, lbl) => `<button class="btn ${TOUR_ONGLET === k ? 'btn-g' : 'btn-out'} btn-sm" onclick="tourOnglet('${k}')">${lbl}</button>`;
   box.innerHTML = _tourCarteSemaine(cour, cal, auj)
+    + '<div id="tour-rappel"></div>'
     + `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 10px">
         ${ong('cal', '📅 Calendrier')}${ong('visites', '📝 Visites faites')}${ong('bord', '📊 Tableau de bord')}
         <button class="btn btn-out btn-sm" style="margin-left:auto" onclick="tourOuvrirFiche(null)">➕ Nouvelle visite</button>
       </div>`
     + (TOUR_ONGLET === 'visites' ? _tourVueVisites() : TOUR_ONGLET === 'bord' ? _tourVueBord() : _tourVueCalendrier(cal, cour));
+  _tourAfficherRappel();
+}
+
+// ── Étape 4 : le rappel du vendredi ──────────────────────────────
+// L'envoi part du serveur (pg_cron, vendredi 7 h, SQL donné dans le chat).
+// Chaque téléphone doit l'accepter une fois : le bouton est ICI parce que
+// celui de Configuration est invisible pour un commercial.
+async function _tourAfficherRappel(){
+  const z = document.getElementById('tour-rappel');
+  if(!z || typeof pushIsSupported !== 'function') return;
+  let html;
+  if(!pushIsSupported()) html = "🔕 Ce téléphone ou ce navigateur ne reçoit pas les rappels. Sur iPhone, ajoutez d'abord PROVENDA à l'écran d'accueil.";
+  else if(pushGetStatus() === 'denied') html = '🔕 Les notifications sont bloquées : autorisez-les dans les réglages du navigateur pour recevoir le rappel du vendredi.';
+  else if(pushGetStatus() === 'granted' && await pushIsSubscribed()) html = '🔔 Rappel activé sur cet appareil : chaque vendredi à 7 h, la visite du lundi.';
+  else html = '🔔 Recevoir chaque vendredi à 7 h la visite du lundi ? <button class="btn btn-g btn-sm" onclick="tourActiverRappel()">Activer le rappel</button>';
+  z.innerHTML = `<div style="font-size:12px;color:var(--textm);margin:8px 2px 0">${html}</div>`;
+}
+
+async function tourActiverRappel(){
+  await pushEnable();          // dit lui-même ce qui ne va pas
+  await _tourAfficherRappel();
 }
 
 function tourOnglet(k){ TOUR_ONGLET = k; _tourAfficher(); }

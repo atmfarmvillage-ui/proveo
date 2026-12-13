@@ -247,3 +247,35 @@ async function verifierAlerteStockMP(ingredientId){
     _alerteStockLast[ingredientId] = now;
   }catch(e){ /* silencieux */ }
 }
+
+// ── TOUCHER UNE NOTIFICATION OUVRE SA PAGE ───────
+// Les envois portent « /?page=tour », « /?page=stock »… mais rien ne lisait
+// cette adresse : on arrivait toujours sur l'accueil. Deux cas : l'app était
+// fermée (l'adresse contient la page) ou déjà ouverte (sw.js envoie un message).
+function pushPageDeUrl(url){
+  const m = /[?&]page=([a-z_]+)/.exec(String(url || ''));
+  return m ? m[1] : null;
+}
+function pushOuvrirPage(url){
+  const page = pushPageDeUrl(url);
+  if(!page) return;
+  let essais = 0;
+  const t = setInterval(() => {
+    if(++essais > 240){ clearInterval(t); return; }          // 2 min : connexion à faire
+    if(!document.body.classList.contains('app-ready')) return; // droits pas encore appliqués
+    clearInterval(t);
+    if(document.getElementById('page-' + page) && typeof showGP === 'function') showGP(page);
+  }, 500);
+}
+if(typeof window !== 'undefined' && typeof navigator !== 'undefined'){
+  if(pushPageDeUrl(location.search)){
+    pushOuvrirPage(location.search);
+    // Retirée de l'adresse : un rechargement ne doit pas y ramener sans cesse.
+    try{ history.replaceState(null, '', location.pathname); }catch(_){}
+  }
+  if(navigator.serviceWorker){
+    navigator.serviceWorker.addEventListener('message', e => {
+      if(e.data && e.data.type === 'push-navigate') pushOuvrirPage(e.data.url);
+    });
+  }
+}
