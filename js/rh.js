@@ -489,8 +489,8 @@ async function genererBulletinOuvrier(ouvrierId, mois, opts){
   // Production du site (pour l'équipe production)
   let produitKg=0, perteKg=0;
   {
-    const {data:lots}=await SB.from('gp_lots').select('qte_produite,kg_pertes,pdv_production')
-      .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin);
+    const {data:lots}=await _lirePages(()=>SB.from('gp_lots').select('qte_produite,kg_pertes,pdv_production')
+      .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),'Lots');
     (lots||[]).forEach(l=>{
       if(pdv && (l.pdv_production||null)!==pdv) return;
       produitKg+=Number(l.qte_produite||0);

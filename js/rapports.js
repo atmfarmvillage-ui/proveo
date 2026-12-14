@@ -16,12 +16,12 @@ async function renderBilanAvance(){
   }
 
   const[ventesRes,depRes,lotsRes,salRes]=await Promise.all([
-    SB.from('gp_ventes').select('id,montant_total,montant_paye,statut_paiement,point_vente,date')
-      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',finMois(mois)),
-    SB.from('gp_depenses').select('montant,categorie,description,point_vente,date,prix_unitaire,quantite')
-      .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),
-    SB.from('gp_lots').select('formule_nom,quantite_kg,cout_total,date')
-      .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),
+    _lirePages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,statut_paiement,point_vente,date')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',finMois(mois)),'Ventes'),
+    _lirePages(()=>SB.from('gp_depenses').select('montant,categorie,description,point_vente,date,prix_unitaire,quantite')
+      .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),'Dépenses'),
+    _lirePages(()=>SB.from('gp_lots').select('formule_nom,quantite_kg,cout_total,date')
+      .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),'Lots'),
     SB.from('gp_salaires').select('montant,nom_prenom')
       .eq('admin_id',GP_ADMIN_ID).eq('mois',mois)
   ]);
@@ -145,10 +145,10 @@ async function renderBilanAnnuel(){
   const donnees=await Promise.all(mois.map(async(m)=>{
     const moisStr=`${annee}-${m}`;
     const[v,d,s]=await Promise.all([
-      SB.from('gp_ventes').select('id,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
-        .gte('date',moisStr+'-01').lte('date',_finMois(moisStr)),
-      SB.from('gp_depenses').select('montant').eq('admin_id',GP_ADMIN_ID)
-        .gte('date',moisStr+'-01').lte('date',_finMois(moisStr)),
+      _lirePages(()=>SB.from('gp_ventes').select('id,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
+        .gte('date',moisStr+'-01').lte('date',_finMois(moisStr)),'Ventes'),
+      _lirePages(()=>SB.from('gp_depenses').select('montant').eq('admin_id',GP_ADMIN_ID)
+        .gte('date',moisStr+'-01').lte('date',_finMois(moisStr)),'Dépenses'),
       SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',moisStr)
     ]);
     // Encaissé provenderie uniquement (au prorata)
@@ -156,8 +156,8 @@ async function renderBilanAnnuel(){
     const{provenderie:cpm, ferme:cfm} = await separerCAProvFerme(ventesM.map(x=>x.id));
     const recettes=ventesM.reduce((s,x)=>s+Number(x.montant_paye||0)*ratioProvenderie(x.id,cpm,cfm),0);
     // Charges = dépenses courantes + salaires + achats MP payés ce mois
-    const{data:pmtsMP}=await SB.from('gp_achats_paiements').select('montant')
-      .eq('admin_id',GP_ADMIN_ID).gte('date_paiement',moisStr+'-01').lte('date_paiement',_finMois(moisStr));
+    const{data:pmtsMP}=await _lirePages(()=>SB.from('gp_achats_paiements').select('montant')
+      .eq('admin_id',GP_ADMIN_ID).gte('date_paiement',moisStr+'-01').lte('date_paiement',_finMois(moisStr)),'Paiements fournisseurs');
     const charges=(d.data||[]).reduce((s,x)=>s+Number(x.montant||0),0)+
                   (s.data||[]).reduce((s,x)=>s+Number(x.montant||0),0)+
                   (pmtsMP||[]).reduce((s,x)=>s+Number(x.montant||0),0);
@@ -216,10 +216,10 @@ async function envoyerBilanWhatsApp(mois){
   const cfg=GP_CONFIG||{};
 
   const[ventesRes,depRes,salRes]=await Promise.all([
-    SB.from('gp_ventes').select('id,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
-      .gte('date',mois+'-01').lte('date',finMois(mois)),
-    SB.from('gp_depenses').select('montant').eq('admin_id',GP_ADMIN_ID)
-      .gte('date',mois+'-01').lte('date',finMois(mois)),
+    _lirePages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
+      .gte('date',mois+'-01').lte('date',finMois(mois)),'Ventes'),
+    _lirePages(()=>SB.from('gp_depenses').select('montant').eq('admin_id',GP_ADMIN_ID)
+      .gte('date',mois+'-01').lte('date',finMois(mois)),'Dépenses'),
     SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',mois)
   ]);
 
@@ -255,10 +255,10 @@ async function envoyerBilanWhatsApp(mois){
 // ── RAPPORT PRODUCTION ────────────────────────────
 async function renderRapportProduction(){
   const mois=document.getElementById('rapport-mois')?.value||thisMonth();
-  const{data:lots}=await SB.from('gp_lots').select('*')
+  const{data:lots}=await _lirePages(()=>SB.from('gp_lots').select('*')
     .eq('admin_id',GP_ADMIN_ID)
     .gte('date',mois+'-01').lte('date',finMois(mois))
-    .order('date',{ascending:false});
+    .order('date',{ascending:false}),'Lots');
   const L=lots||[];
 
   // Grouper par formule
@@ -311,8 +311,8 @@ async function renderRapportProduction(){
 
 async function envoyerRapportProdWhatsApp(mois){
   const cfg=GP_CONFIG||{};
-  const{data:lots}=await SB.from('gp_lots').select('formule_nom,quantite_kg,cout_total')
-    .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois));
+  const{data:lots}=await _lirePages(()=>SB.from('gp_lots').select('formule_nom,quantite_kg,cout_total')
+    .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),'Lots');
   const L=lots||[];
   const parFormule={};
   L.forEach(l=>{

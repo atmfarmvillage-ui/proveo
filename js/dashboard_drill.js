@@ -48,8 +48,8 @@ async function drillMargeMois(){
   const debut = mois + '-01';
   const fin = (function(){ const [y,m]=mois.split('-').map(Number); return mois+'-'+String(new Date(y,m,0).getDate()).padStart(2,'0'); })();
 
-  const { data: V } = await SB.from('gp_ventes').select('id')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin);
+  const { data: V } = await _lirePages(()=>SB.from('gp_ventes').select('id')
+    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin),'Ventes');
   const ids = (V||[]).map(v=>v.id);
   const lignes = [];
   for(let i=0;i<ids.length;i+=200){
@@ -125,10 +125,11 @@ async function drillMargeMP(){
   const debut = mois + '-01';
   const fin   = (function(){ const [y,m]=mois.split('-').map(Number); return mois+'-'+String(new Date(y,m,0).getDate()).padStart(2,'0'); })();
 
-  let q = SB.from('gp_ventes').select('id,date,client_nom,point_vente')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin);
-  q = (typeof _drillScopePV === 'function') ? _drillScopePV(q) : q;
-  const { data: V } = await q;
+  const { data: V } = await _lirePages(()=>{
+    let q = SB.from('gp_ventes').select('id,date,client_nom,point_vente')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin);
+    return (typeof _drillScopePV === 'function') ? _drillScopePV(q) : q;
+  },'Ventes');
   const ventes = {};
   (V||[]).forEach(v => { ventes[v.id] = v; });
   const ids = Object.keys(ventes);
@@ -402,9 +403,9 @@ function filtrerKpiDrillTable(){
 // ── 1. CA (Ventes du mois) ─────────────────────────
 async function drillCA(){
   const {debut, fin} = _moisRangeCe();
-  const{data:V}=await _drillScopePV(SB.from('gp_ventes').select('*')
+  const{data:V}=await _lirePages(()=>_drillScopePV(SB.from('gp_ventes').select('*')
     .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin)
-    .order('date',{ascending:false}));
+    .order('date',{ascending:false})),'Ventes');
   const ventes = V||[];
   const total = ventes.reduce((s,v)=>s+Number(v.montant_total||0),0);
 
@@ -428,9 +429,9 @@ async function drillCA(){
 // ── 2. ENCAISSÉ (paiements reçus) ──────────────────
 async function drillEncaisse(){
   const {debut, fin} = _moisRangeCe();
-  const{data:V}=await _drillScopePV(SB.from('gp_ventes').select('*')
+  const{data:V}=await _lirePages(()=>_drillScopePV(SB.from('gp_ventes').select('*')
     .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin)
-    .gt('montant_paye',0).order('date',{ascending:false}));
+    .gt('montant_paye',0).order('date',{ascending:false})),'Ventes');
   const ventes = V||[];
   const total = ventes.reduce((s,v)=>s+Number(v.montant_paye||0),0);
 
@@ -597,8 +598,8 @@ function relancerTousImpayes(){
 // ── 4. DÉPENSES ────────────────────────────────────
 async function drillDepenses(){
   const {debut, fin} = _moisRangeCe();
-  const{data:D}=await _drillScopePV(SB.from('gp_depenses').select('*')
-    .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin))
+  const{data:D}=await _lirePages(()=>_drillScopePV(SB.from('gp_depenses').select('*')
+    .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),'Dépenses')
     .order('date',{ascending:false});
   const dep = D||[];
   const total = dep.reduce((s,d)=>s+Number(d.montant||0),0);
@@ -625,9 +626,9 @@ async function drillDepenses(){
 async function drillLots(){
   if(_drillReserveSiege()) return;
   const {debut, fin} = _moisRangeCe();
-  const{data:L}=await SB.from('gp_lots').select('*')
+  const{data:L}=await _lirePages(()=>SB.from('gp_lots').select('*')
     .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)
-    .order('date',{ascending:false});
+    .order('date',{ascending:false}),'Lots');
   const lots = L||[];
   const totalKg = lots.reduce((s,l)=>s+Number(l.qte_produite||0),0);
   const totalSacs = lots.reduce((s,l)=>s+Number(l.nb_sacs||0),0);
@@ -653,8 +654,8 @@ async function drillLots(){
 // ── 6. CA FERME (bonus) ────────────────────────────
 async function drillCAFerme(){
   const {debut, fin} = _moisRangeCe();
-  const{data:V}=await _drillScopePV(SB.from('gp_ventes').select('*')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin));
+  const{data:V}=await _lirePages(()=>_drillScopePV(SB.from('gp_ventes').select('*')
+    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin)),'Ventes');
   // Filtrer ventes ferme uniquement (espèce non-provenderie)
   const ESPECES_FERME = ['lapin','oeuf','poulet','autre'];
   const ventes = (V||[]).filter(v => {

@@ -16,17 +16,17 @@ async function renderBilanDepenses(depData){
 
   let D=depData;
   if(!D){
-    const{data}=await SB.from('gp_depenses').select('*')
+    const{data}=await _lirePages(()=>SB.from('gp_depenses').select('*')
       .eq('admin_id',GP_ADMIN_ID)
-      .gte('date',mois+'-01').lte('date',_finMois(mois));
+      .gte('date',mois+'-01').lte('date',_finMois(mois)),'Dépenses');
     D=data||[];
   }
 
   // Ajouter paiements MP + salaires
   const[{data:pmts},{data:sals}]=await Promise.all([
-    SB.from('gp_achats_paiements').select('montant,date_paiement')
+    _lirePages(()=>SB.from('gp_achats_paiements').select('montant,date_paiement')
       .eq('admin_id',GP_ADMIN_ID)
-      .gte('date_paiement',mois+'-01').lte('date_paiement',_finMois(mois)),
+      .gte('date_paiement',mois+'-01').lte('date_paiement',_finMois(mois)),'Paiements fournisseurs'),
     SB.from('gp_salaires').select('montant,beneficiaire,point_vente')
       .eq('admin_id',GP_ADMIN_ID).eq('mois',mois)
   ]);
