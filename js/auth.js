@@ -5,14 +5,26 @@ function fmtDate(d){return d?new Date(d+'T12:00:00').toLocaleDateString('fr-FR')
 function today(){return new Date().toISOString().slice(0,10);}
 function thisMonth(){return new Date().toISOString().slice(0,7);}
 
+// Les lignes d'une liste de ventes, TOUTES. Deux plafonds à contourner : 1000
+// lignes rendues par lecture, et une adresse trop longue au-delà de quelques
+// centaines d'identifiants. Donc par paquets de 200 ventes, page par page.
+// Une erreur est LEVÉE.
+async function lignesDesVentes(ids, colonnes){
+  const paquets=[];
+  for(let i=0;i<ids.length;i+=200) paquets.push(ids.slice(i,i+200));
+  const R=await Promise.all(paquets.map(p=>_impToutesPages(()=>
+    SB.from('gp_ventes_lignes').select(colonnes).in('vente_id',p))));
+  return R.flat();
+}
+
 // Sépare le CA d'une liste de ventes entre provenderie (formules + MP) et ferme (lapin/œuf/poulet).
 // Retourne deux maps { venteId => montant } : provenderie + ferme.
 // Pour les ventes anciennes sans lignes ferme, tout va dans provenderie automatiquement.
 async function separerCAProvFerme(venteIds){
   if(!venteIds || !venteIds.length) return { provenderie:{}, ferme:{} };
-  const{data:L} = await SB.from('gp_ventes_lignes')
-    .select('vente_id,montant_ligne,type_produit')
-    .in('vente_id', venteIds);
+  let L=[];
+  try{ L = await lignesDesVentes(venteIds,'vente_id,montant_ligne,type_produit'); }
+  catch(e){ notify('Lignes de vente illisibles, les montants affichés sont faux : '+(e.message||e),'r'); }
   const prov = {}, ferme = {};
   (L||[]).forEach(l => {
     const m = Number(l.montant_ligne||0);
