@@ -636,16 +636,17 @@ async function _renderDashChart(){
   const max=Math.max(1,...mois.map(m=>m.val));
   const barres=mois.map(m=>{
     const h=Math.round(m.val/max*100);
-    return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px">
-      <div style="font-size:9px;color:var(--textm);font-family:'DM Mono',monospace">${m.val>0?fmt(Math.round(m.val/1000))+'k':''}</div>
+    return `<div style="min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:4px">
+      <div style="font-size:13px;font-weight:700;color:var(--text);white-space:nowrap;font-variant-numeric:tabular-nums">${m.val>0?fmt(m.val)+' <span style="font-size:10px;font-weight:600;color:var(--textm)">FCFA</span>':''}</div>
       <div style="width:60%;height:90px;display:flex;align-items:flex-end">
         <div style="width:100%;height:${h}%;min-height:2px;background:linear-gradient(180deg,var(--g4),var(--g6));border-radius:4px 4px 0 0"></div>
       </div>
-      <div style="font-size:10px;color:var(--textm)">${m.lbl}</div>
+      <div style="font-size:12px;color:var(--textm)">${m.lbl}</div>
     </div>`;
   }).join('');
+  // Montants entiers, en FCFA : sur téléphone les mois passent sur plusieurs rangées.
   el.innerHTML=`<div class="card">
     <div style="font-weight:700;font-size:13px;margin-bottom:10px">📈 CA des 6 derniers mois${(typeof estCloisonnePDV==='function'&&estCloisonnePDV())?' (mon PDV)':''}</div>
-    <div style="display:flex;align-items:flex-end;gap:6px;padding:4px 2px">${barres}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(120px,45%),1fr));gap:14px 6px;padding:4px 2px">${barres}</div>
   </div>`;
 }
