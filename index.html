@@ -4009,7 +4009,7 @@ try{
 <script src="js/ajustements.js?v=1.1.0"></script>
 <script src="js/notes_mp.js?v=1.0.0"></script>
 <script src="js/mp_orphelines.js?v=2.26.1"></script>
-<script src="js/production.js?v=2.53.0"></script>
+<script src="js/production.js?v=2.54.0"></script>
 <script src="js/ventes.js?v=2.53.0"></script>
 <script src="js/idempotence.js?v=1.1.0"></script>
 <script src="js/produits_ferme.js?v=1.0.0"></script>
@@ -4375,6 +4375,9 @@ function installPWA(){
     </div>
     <div class="fr"><label>Complément en vrac (kg) <span style="font-size:9px;color:var(--textm)">optionnel · sac incomplet / reste</span></label>
       <input type="number" id="so-vrac-kg" placeholder="0" min="0" step="0.1" oninput="majPerteSacsObtenus()"></div>
+    <div class="fr"><label>🪣 Test du seau : poudre sur 500 g (en grammes) <span style="font-size:9px;color:var(--textm)">bon : moins de 25 g</span></label>
+      <input type="text" inputmode="decimal" id="so-seau-g" placeholder="ex. 18" oninput="majSeauSacsObtenus()">
+      <div id="so-seau-verdict" style="font-size:12px;margin-top:4px;color:var(--textm)">Pas encore noté</div></div>
     <div style="background:var(--card);border:1px solid var(--border);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:12px">
       Total obtenu : <strong id="so-total">0 kg</strong>
     </div>
