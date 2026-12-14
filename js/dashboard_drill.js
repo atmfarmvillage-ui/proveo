@@ -327,11 +327,11 @@ async function drillAlertesMP(){
   const stock = S||[];
   const niveaux = (typeof calcNiveaux==='function')?calcNiveaux(stock):{};
   const ingrs = (typeof GP_INGREDIENTS!=='undefined')?GP_INGREDIENTS:[];
-  const alertes = Object.entries(niveaux).map(([nom,n])=>{
+  const alertes = mpEnAlerte(niveaux).map(([nom,n])=>{
     const ingr = ingrs.find(i=>i.nom===nom);
     const seuil = ingr?.seuil_alerte || 200;
     return { nom, stock_actuel: n, seuil, manque: Math.max(0, seuil-n), prix: Number(ingr?.prix_actuel||0) };
-  }).filter(a=>a.stock_actuel < a.seuil).sort((a,b)=>a.stock_actuel-b.stock_actuel);
+  }).sort((a,b)=>a.stock_actuel-b.stock_actuel);
   const valeurManque = alertes.reduce((s,a)=>s+a.manque*a.prix,0);
   document.getElementById('kpi-drill-summary').innerHTML =
     `<div style="display:flex;justify-content:space-between;align-items:center;padding:10px;background:rgba(239,68,68,.08);border-radius:8px"><span>${alertes.length} MP sous seuil critique</span><b style="font-size:14px;color:var(--gold)">≈ ${fmt(valeurManque)} F à réapprovisionner</b></div>`;

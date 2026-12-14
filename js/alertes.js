@@ -55,10 +55,7 @@ async function renderAlertes(){
   let mpBas=[];
   if(estCentral && typeof calcNiveaux==='function'){
     const niv=calcNiveaux(stockMP||[]);
-    mpBas=Object.entries(niv).filter(([nom,q])=>{
-      const ing=(typeof GP_INGREDIENTS!=='undefined'?GP_INGREDIENTS:[]).find(i=>i.nom===nom);
-      return Number(q)<Number(ing?.seuil_alerte||200);
-    }).map(([nom,q])=>({nom,q}));
+    mpBas=mpEnAlerte(niv).map(([nom,q])=>({nom,q}));
   }
 
   // ── 4. Impayés ──

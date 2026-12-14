@@ -117,6 +117,17 @@ function calcNiveaux(mouvements){
   });
   return niveaux;
 }
+// Les matieres en alerte : UNE seule regle pour tous les ecrans (14/12).
+// Une matiere desactivee n'est plus a racheter, et un libelle sans fiche n'a
+// pas de seuil : ni l'un ni l'autre ne doit gonfler la liste de reappro.
+function mpEnAlerte(niveaux){
+  const fiches={};
+  (GP_INGREDIENTS||[]).forEach(i=>{ fiches[i.nom]=i; });
+  return Object.entries(niveaux||{}).filter(([nom,n])=>{
+    const i=fiches[nom];
+    return !!i && i.actif!==false && Number(n)<Number(i.seuil_alerte||200);
+  });
+}
 function _normStockMp(s){
   return (typeof normalizeMpNom==='function')
     ? normalizeMpNom(s)
@@ -146,7 +157,7 @@ async function renderStockNiveaux(){
     const ingr=GP_INGREDIENTS.find(i=>i.nom===nom);
     return s+Math.max(0,qte)*(ingr?.prix_actuel||0);
   },0);
-  const alertes=Object.entries(niveaux).filter(([nom,n])=>{const i=GP_INGREDIENTS.find(x=>x.nom===nom);return n<(i?.seuil_alerte||200);}).length;
+  const alertes=mpEnAlerte(niveaux).length;
   document.getElementById('stock-kpis').innerHTML=`
     <div class="econo-box"><div class="econo-val">${Object.keys(niveaux).length}</div><div class="econo-lbl">Références</div></div>
     <div class="econo-box"><div class="econo-val" style="color:var(--gold)">${GP_ROLE==='admin'?fmt(valeur)+' F':'—'}</div><div class="econo-lbl">Valeur stock</div></div>
@@ -156,6 +167,9 @@ async function renderStockNiveaux(){
     const [nomA,nvA]=a; const [nomB,nvB]=b;
     const ingrA=GP_INGREDIENTS.find(i=>i.nom===nomA);
     const ingrB=GP_INGREDIENTS.find(i=>i.nom===nomB);
+    // 0. Les désactivées tout en bas : elles ne sont plus à racheter
+    const offA=ingrA?.actif===false; const offB=ingrB?.actif===false;
+    if(offA!==offB)return offA?1:-1;
     const seuilA=ingrA?.seuil_alerte||200;
     const seuilB=ingrB?.seuil_alerte||200;
     // 1. Épuisés (stock=0) en premier
@@ -178,13 +192,14 @@ async function renderStockNiveaux(){
       const ingrId=ingr?.id||'';
       const prixActuel=ingr?.prix_actuel||0;
       const seuil=ingr?.seuil_alerte||200;
-      const statut=n<=0?'❌ Épuisé':n<seuil*0.5?'🔴 Critique':n<seuil?'🟡 Bas':'🟢 OK';
-      const cls=n<=0?'bad':n<seuil*0.5?'bad':n<seuil?'warn':'good';
-      return `<tr class="stock-row" data-nom="${String(nom||'').toLowerCase().replace(/"/g,'&quot;')}">
+      const off=ingr?.actif===false;
+      const statut=off?'Désactivée':n<=0?'❌ Épuisé':n<seuil*0.5?'🔴 Critique':n<seuil?'🟡 Bas':'🟢 OK';
+      const cls=off?'':n<=0?'bad':n<seuil*0.5?'bad':n<seuil?'warn':'good';
+      return `<tr class="stock-row"${off?' style="opacity:.5"':''} data-nom="${String(nom||'').toLowerCase().replace(/"/g,'&quot;')}">
         <td style="font-weight:600">${nom}</td>
         <td class="num ${cls}">${fmtKg(n)}</td>
         <td class="num">${fmt(prixActuel)} F</td>
-        <td><span class="badge ${n<seuil?n<=0?'bdg-r':'bdg-gold':'bdg-g'}">${statut}</span></td>
+        <td><span class="badge ${off?'':n<seuil?n<=0?'bdg-r':'bdg-gold':'bdg-g'}">${statut}</span></td>
       </tr>`;}).join('')}
     </tbody></table>`:'<div style="color:var(--textm);font-size:12px">Aucun stock enregistré. Réceptionnez des MP.</div>';
 
@@ -537,7 +552,7 @@ async function verifierAlerteStock(){
   window._stockNiveaux=S;
   const niveaux=calcNiveaux(S);
   const alertes=[];
-  Object.entries(niveaux).forEach(([nom,qte])=>{
+  mpEnAlerte(niveaux).forEach(([nom,qte])=>{
     const ingr=GP_INGREDIENTS.find(i=>i.nom===nom);
     const seuil=ingr?.seuil_alerte||200;
     if(qte<=0) alertes.push({nom,qte:0,statut:'ÉPUISÉ 🔴'});
