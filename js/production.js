@@ -368,6 +368,41 @@ document.addEventListener('click',e=>{
 
 // ── SAISIE DES SACS OBTENUS (après production) ──
 let _sacsLot = null;
+// ── TEST DU SEAU ─────────────────────────────────────────────
+// 500 g de granulés froids, secoués 2 min dans un seau fermé, tamisés :
+// on pèse la poudre. Moins de 25 g = bon, 25 à 50 g = moyen, plus = mauvais
+// (affiche « Le test du seau » collée à l'atelier).
+// Case vide = test non noté (null). Sinon un nombre de 0 à 500, virgule acceptée.
+function seauLire(txt){
+  const t = String(txt == null ? '' : txt).trim().replace(/\s/g, '').replace(',', '.');
+  if(t === '') return null;
+  if(!/^\d+(\.\d+)?$/.test(t)) return NaN;
+  const g = Number(t);
+  return (g >= 0 && g <= 500) ? Math.round(g * 10) / 10 : NaN;
+}
+function seauVerdict(g){
+  if(g == null || g === '' || !isFinite(Number(g))) return null;
+  g = Number(g);
+  if(g < 25)  return { code: 'bon',     court: 'Bon',     txt: '✅ Bon : on ensache',                         coul: 'var(--green)',  fond: '#2E7D32' };
+  if(g <= 50) return { code: 'moyen',   court: 'Moyen',   txt: '⚠️ Moyen : vérifier l\'eau de la farine et le refroidissement, puis refaire le test', coul: 'var(--orange)', fond: '#E07B00' };
+  return            { code: 'mauvais', court: 'Mauvais', txt: '❌ Mauvais : ne pas ensacher, régler la presse', coul: 'var(--red)',    fond: '#C62828' };
+}
+// Bilan du mois pour l'en-tête de la liste des lots.
+function seauBilan(lots){
+  const L = (lots || []).filter(l => l && 'poudre_seau_g' in l);
+  const notes = L.filter(l => l.poudre_seau_g != null && isFinite(Number(l.poudre_seau_g)));
+  if(!notes.length) return { colonne: L.length > 0, n: 0, total: L.length, moy: null, bons: 0 };
+  const moy = Math.round(notes.reduce((t, l) => t + Number(l.poudre_seau_g), 0) / notes.length * 10) / 10;
+  return { colonne: true, n: notes.length, total: L.length, moy, bons: notes.filter(l => Number(l.poudre_seau_g) < 25).length };
+}
+function _seauG(x){ const n=Math.round(Number(x)*10)/10; return String(n).replace('.',','); }
+function majSeauSacsObtenus(){
+  const z = document.getElementById('so-seau-verdict'); if(!z) return;
+  const g = seauLire(document.getElementById('so-seau-g')?.value);
+  if(g === null){ z.textContent = 'Pas encore noté'; z.style.color = 'var(--textm)'; return; }
+  if(Number.isNaN(g)){ z.textContent = 'Écrire un nombre de grammes, de 0 à 500'; z.style.color = 'var(--red)'; return; }
+  const v = seauVerdict(g); z.textContent = v.txt; z.style.color = v.coul;
+}
 async function ouvrirSacsObtenus(lotId){
   const{data:lot}=await SB.from('gp_lots').select('*').eq('id',lotId).maybeSingle();
   if(!lot){ notify('Lot introuvable','r'); return; }
@@ -397,6 +432,9 @@ async function ouvrirSacsObtenus(lotId){
     if(el) el.value = Number(_det[String(p)])>0 ? Number(_det[String(p)]) : '';
   });
   const vracEl=document.getElementById('so-vrac-kg'); if(vracEl) vracEl.value=Number(lot.kg_vrac)>0?lot.kg_vrac:'';
+  const seauEl=document.getElementById('so-seau-g');
+  if(seauEl) seauEl.value = lot.poudre_seau_g!=null ? String(lot.poudre_seau_g).replace('.',',') : '';
+  majSeauSacsObtenus();
   const errEl=document.getElementById('so-err'); if(errEl) errEl.textContent='';
   majPerteSacsObtenus();
   document.getElementById('modal-sacs-obtenus').style.display='flex';
@@ -454,6 +492,8 @@ async function _saveSacsObtenus(){
   const S=_soSaisie();
   const err=document.getElementById('so-err');
   if(!S.sacs && S.vrac<=0){ if(err) err.textContent='Entre au moins un format de sac (ou le complément en vrac).'; return; }
+  const _seau = seauLire(document.getElementById('so-seau-g')?.value);
+  if(Number.isNaN(_seau)){ if(err) err.textContent='Test du seau : écris les grammes de poudre (de 0 à 500), ou laisse la case vide.'; return; }
   // Ce qui est DÉJÀ en base fait foi, pas ce que la fenêtre a gardé en mémoire.
   const{data:_frais,error:_eFrais}=await SB.from('gp_lots').select('*').eq('id',_sacsLot.id).maybeSingle();
   if(_eFrais || !_frais){
@@ -461,6 +501,15 @@ async function _saveSacsObtenus(){
     return;
   }
   Object.assign(_sacsLot, _frais);
+  // La colonne n'existe qu'après le SQL du test du seau : sans elle, on ne
+  // l'écrit pas (sinon tout l'enregistrement des sacs échouerait).
+  const _seauCol = ('poudre_seau_g' in _frais);
+  if(!_seauCol && _seau!==null){
+    if(err) err.textContent='Le test du seau ne peut pas encore être enregistré (la base n\'a pas la colonne). Vide la case pour enregistrer les sacs.';
+    return;
+  }
+  const _seauAncien = _frais.poudre_seau_g==null ? null : Number(_frais.poudre_seau_g);
+  const _seauChange = _seauCol && _seau!==_seauAncien;
   const qte=Number(_sacsLot.qte_produite)||0;
   const perte=Math.max(0, qte-S.reel);
   const pdvProd=_sacsLot.pdv_production||'Production';
@@ -483,6 +532,13 @@ async function _saveSacsObtenus(){
   const _formatsTous=new Set([...Object.keys(S.det), ...Object.keys(ancienDet)]);
   const _rienDeNeuf=_sacsLot.stock_mis_a_jour && S.reel===ancienReel
     && [..._formatsTous].every(p=>Number(S.det[p]||0)===Number(ancienDet[p]||0));
+  if(_rienDeNeuf && _seauChange){
+    // Seul le test du seau a changé : on l'écrit, sans toucher au stock.
+    const{error:_eS}=await SB.from('gp_lots').update({poudre_seau_g:_seau}).eq('id',_sacsLot.id);
+    if(_eS){ if(err) err.textContent='Le test du seau n\'a pas pu être enregistré ('+_eS.message+').'; return; }
+    notify(_seau===null?'Test du seau effacé ✓':'Test du seau enregistré : '+_seauG(_seau)+' g — '+seauVerdict(_seau).court+' ✓', _seau!==null&&_seau<25?'gold':'');
+    fermerSacsObtenus(); renderLots(); return;
+  }
   if(_rienDeNeuf){
     notify('Ces sacs sont déjà enregistrés — le stock n\'a été crédité qu\'une fois ✓','gold');
     fermerSacsObtenus(); renderLots(); return;
@@ -494,7 +550,8 @@ async function _saveSacsObtenus(){
     nb_sacs:S.sacs,
     poids_sac: dominant ? Number(dominant) : (Number(_sacsLot.poids_sac)||25),
     sacs_detail: S.det,
-    kg_vrac:S.vrac, kg_pertes:perte, stock_mis_a_jour:true
+    kg_vrac:S.vrac, kg_pertes:perte, stock_mis_a_jour:true,
+    ...(_seauCol ? {poudre_seau_g:_seau} : {})
   }).eq('id',_sacsLot.id);
   if(_eLot){
     if(err) err.textContent='Le lot n\'a pas pu être mis à jour ('+_eLot.message+'). Rien n\'a été crédité — réessaie.';
@@ -905,6 +962,7 @@ async function renderLots(){
   const periodeLabel = filtMois ? 'Ce mois' : '📊 Cumul total (tous les mois)';
   document.getElementById('lots-liste').innerHTML=`
     <div style="font-size:11px;color:var(--textm);margin-bottom:8px">${periodeLabel} : <strong style="color:var(--g6)">${fmt(total)} kg</strong> produits · ${L.length} lots${GP_ROLE==='admin'?_lotBandeauMarge(L):''}</div>
+    ${_seauBandeau(L)}
     <div style="overflow-x:auto">${L.length?`<table class="tbl" style="font-size:11px"><thead><tr><th>Date</th><th>Formule</th><th>Réf</th><th class="num">Qté (kg)</th>${GP_ROLE==='admin'?'<th class="num">Coût/kg</th><th class="num">Prix/kg</th><th class="num">Marge/kg</th><th class="num">Marge du lot</th>':''}<th></th></tr></thead><tbody>
     ${L.map(l=>`<tr>
       <td style="font-family:'DM Mono',monospace;font-size:10px">${l.date}</td>
@@ -915,6 +973,7 @@ async function renderLots(){
       <td style="white-space:nowrap;display:flex;gap:3px;align-items:center">
         ${(Number(l.nb_sacs)>0 || Number(l.kg_vrac)>0)
           ? `<span class="badge bdg-g" style="font-size:9px" title="Cliquer pour corriger">${_lotObtenuLabel(l)}</span>
+             ${_seauBadge(l)}
              <button class="btn btn-out btn-sm" onclick="ouvrirSacsObtenus('${l.id}')" style="padding:3px 6px" title="Corriger">✏️</button>`
           : `<button class="btn btn-g btn-sm" onclick="ouvrirSacsObtenus('${l.id}')" style="padding:4px 8px">📦 Sacs obtenus</button>`}
         ${GP_ROLE==='admin'?`<button class="btn btn-red btn-sm" onclick="deleteLot('${l.id}')">✕</button>`:''}
@@ -933,6 +992,20 @@ function _lotObtenuLabel(l){
   if(vr>0) bouts.push(fmt(vr)+' kg vrac');
   return '📦 '+(bouts.join(' + ')||'rien saisi')
     + (Number(l.kg_pertes)>0 ? ' · perte '+fmt(l.kg_pertes)+' kg' : '');
+}
+
+function _seauBadge(l){
+  if(!l || !('poudre_seau_g' in l)) return '';
+  const v = seauVerdict(l.poudre_seau_g);
+  if(!v) return `<span class="badge" style="font-size:9px;color:var(--textm);border:1px dashed var(--border2)" title="Test du seau non noté : ✏️ pour l'ajouter">🪣 ?</span>`;
+  return `<span class="badge" style="font-size:9px;color:#fff;background:${v.fond}" title="Test du seau : ${_seauG(l.poudre_seau_g)} g de poudre sur 500 g — ${v.court}">🪣 ${_seauG(l.poudre_seau_g)} g</span>`;
+}
+function _seauBandeau(L){
+  const b = seauBilan(L);
+  if(!b.colonne || !b.total) return '';
+  if(!b.n) return `<div style="font-size:11px;color:var(--textm);margin:-4px 0 8px">🪣 Test du seau : aucun lot noté sur cette période.</div>`;
+  const v = seauVerdict(b.moy);
+  return `<div style="font-size:11px;color:var(--textm);margin:-4px 0 8px">🪣 Test du seau : ${b.n} lot(s) noté(s) sur ${b.total} · moyenne <strong style="color:${v.coul}">${_seauG(b.moy)} g</strong> · ${b.bons} bon(s) (moins de 25 g)</div>`;
 }
 
 function voirCumulLots(){
