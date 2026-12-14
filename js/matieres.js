@@ -23,10 +23,7 @@ async function renderMatieresPremieresPage(){
   // calcNiveaux rattache chaque mouvement à sa fiche (id puis nom normalisé) :
   // l'agrégation locale par ingredient_nom brut affichait un stock scindé.
   const niveaux=(typeof calcNiveaux==='function')?calcNiveaux(S||[]):{};
-  const enAlerte=GP_INGREDIENTS.filter(i=>{
-    const qte=niveaux[i.nom]||0;
-    return qte<(i.seuil_alerte||200);
-  }).length;
+  const enAlerte=mpEnAlerte(niveaux).length;
 
   document.getElementById('mp-kpis').innerHTML=`
     <div class="econo-box"><div class="econo-val">${totalMP}</div><div class="econo-lbl">Total MP</div></div>

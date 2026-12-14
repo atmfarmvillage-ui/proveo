@@ -210,15 +210,15 @@ async function renderDashboard(){
   // Impayés TOTAUX (tous mois confondus) = total dû par les clients, toutes périodes
   let impayesTotal = 0;
   try{
-    const{data:_imp}=await SB.from('gp_ventes')
+    const _imp=await _impToutesPages(()=>SB.from('gp_ventes')
       .select('montant_total,montant_paye,point_vente')
       .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
-      .in('statut_paiement',['partiel','impaye']);
+      .in('statut_paiement',['partiel','impaye']));
     (_imp||[]).forEach(v=>{
       if(!vueComplete && typeof appartientAuPDV==='function' && !appartientAuPDV(v.point_vente)) return;
       impayesTotal += Math.max(0, Number(v.montant_total||0)-Number(v.montant_paye||0));
     });
-  }catch(e){}
+  }catch(e){ impayesTotal=null; } // illisible ≠ zéro : on affiche « — »
 
   // Dépenses courantes (fonctionnement)
   const depCourantes=D.reduce((s,d)=>s+Number(d.montant||0),0);
@@ -255,10 +255,7 @@ async function renderDashboard(){
 
   // Alertes stock
   const niveaux=calcNiveaux(S);
-  const alertes=Object.entries(niveaux).filter(([nom,n])=>{
-    const ingr=GP_INGREDIENTS.find(i=>i.nom===nom);
-    return n<(ingr?.seuil_alerte||200);
-  });
+  const alertes=mpEnAlerte(niveaux);
 
   // Valeur du stock MP au prix courant. Les libellés sans fiche sont écartés
   // (gp_stock_mp porte aussi les produits finis partis en distribution) et les
@@ -356,8 +353,8 @@ async function renderDashboard(){
     ${kpi('🧾','blue','Ventes totales ce mois',fmt(venteTotalMois),null,"dashKpiDrill('ca')")}
     ${kpi('⚠','red','Impayés du mois',fmt(impayeMois),
       impayeMois>0?{type:'down',text:'à relancer'}:{type:'up',text:'rien à relancer'},"dashKpiDrill('impayes')")}
-    ${kpi('🧾','red','Impayés total (tous mois)',fmt(impayesTotal),
-      impayesTotal>0?{type:'down',text:'total dû clients'}:{type:'up',text:'aucun impayé'},"dashKpiDrill('impayes_total')")}
+    ${kpi('🧾','red','Impayés total (tous mois)',impayesTotal===null?'—':fmt(impayesTotal),
+      impayesTotal>0?{type:'down',text:'total dû clients'}:{type:impayesTotal===null?'flat':'up',text:impayesTotal===null?'lecture impossible':'aucun impayé'},"dashKpiDrill('impayes_total')")}
     ${kpi('💸','orange','Dépenses ce mois',fmt(depMois),
       depMois>encaisseMois?{type:'down',text:'> encaissé'}:{type:'flat',text:'sous contrôle'},"dashKpiDrill('depenses')")}
     ${caFermeMois>0?kpi('🚜','blue','CA Ferme ce mois',fmt(caFermeMois),null,"dashKpiDrill('ca_ferme')"):''}
@@ -380,7 +377,7 @@ async function renderDashboard(){
     ${kpi('✓','green','Encaissé',fmt(encaisseMois),caMois>0?{type:'up',text:Math.round(encaisseMois/caMois*100)+' % du CA'}:null,"dashKpiDrill('encaisse')")}
     ${kpi('🧾','blue','Ventes totales ce mois',fmt(venteTotalMois),null,"dashKpiDrill('ca')")}
     ${kpi('⚠','red','Impayés du mois',fmt(impayeMois),impayeMois>0?{type:'down',text:'à relancer'}:{type:'up',text:'rien à relancer'},"dashKpiDrill('impayes')")}
-    ${kpi('🧾','red','Impayés total (tous mois)',fmt(impayesTotal),impayesTotal>0?{type:'down',text:'total dû clients'}:{type:'up',text:'aucun impayé'},"dashKpiDrill('impayes_total')")}
+    ${kpi('🧾','red','Impayés total (tous mois)',impayesTotal===null?'—':fmt(impayesTotal),impayesTotal>0?{type:'down',text:'total dû clients'}:{type:impayesTotal===null?'flat':'up',text:impayesTotal===null?'lecture impossible':'aucun impayé'},"dashKpiDrill('impayes_total')")}
     ${caGros>0?kpi('🚚','blue','Ventes en gros',fmt(caGros),{type:'flat',text:'encaissé '+fmt(encGros)}):''}
     ${masqueProd?'':kpi('📦','blue','Produits ce mois',`${fmt(prodMois)} kg`,nbSacsMois>0?{type:'flat',text:`${nbSacsMois} sacs`}:null)}
     ${kpi('💵','gold','Solde caisse PDV',fmt(soldeCaissePDV),nbCaissesPDV>0?{type:'flat',text:`${nbCaissesPDV} caisse${nbCaissesPDV>1?'s':''}`}:null,"dashKpiDrill('caisse')")}
@@ -577,14 +574,14 @@ async function _renderIABriefing(){
   const el = document.getElementById('dash-ia');
   if(!el) return;
   if(typeof _iaAllowed!=='function' || !_iaAllowed() || typeof iaGenerate!=='function'){ el.innerHTML=''; return; }
-  const key = 'gp-briefing-' + (GP_POINT_VENTE||'R') + '-' + new Date().toISOString().slice(0,10);
+  const key = 'gp-briefing2-' + (GP_POINT_VENTE||'R') + '-' + new Date().toISOString().slice(0,10);
   const render = (txt, loading) => {
     el.innerHTML = `<div class="card" style="border-left:3px solid var(--g4,#16A34A)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
         <div style="font-weight:800;font-size:13px;color:var(--g6,#15803D)">🤖 Briefing du jour</div>
         <button class="btn btn-out btn-sm" onclick="_briefingRefresh()" ${loading?'disabled':''} title="Régénérer">↻</button>
       </div>
-      <div style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)">${loading?'Génération du briefing…':_iaEscDash(txt)}</div>
+      <div style="font-size:13px;line-height:1.5;white-space:pre-wrap;color:var(--text)">${loading?'Génération du briefing…':_iaEscDash(txt).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>')}</div>
     </div>`;
   };
   let cached=null; try{ cached=localStorage.getItem(key); }catch(e){}
@@ -600,7 +597,7 @@ async function _renderIABriefing(){
   }
 }
 function _briefingRefresh(){
-  const key = 'gp-briefing-' + (GP_POINT_VENTE||'R') + '-' + new Date().toISOString().slice(0,10);
+  const key = 'gp-briefing2-' + (GP_POINT_VENTE||'R') + '-' + new Date().toISOString().slice(0,10);
   try{ localStorage.removeItem(key); }catch(e){}
   _renderIABriefing();
 }
@@ -611,10 +608,17 @@ async function _renderDashChart(){
   if(!el) return;
   const now=new Date();
   const debut=new Date(now.getFullYear(), now.getMonth()-5, 1).toISOString().slice(0,10);
-  let q=SB.from('gp_ventes').select('montant_total,date,point_vente')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut);
-  const{data}=await q;
-  let V=data||[];
+  // Page par page : la base rend 1000 lignes au plus par lecture, sans le dire.
+  // Six mois de ventes dépassent ce plafond, et les derniers mois tombaient à zéro.
+  // Une page manquante est LEVÉE : mieux vaut pas de graphique qu'un faux.
+  let V=[];
+  try{
+    V=await _impToutesPages(()=>SB.from('gp_ventes').select('montant_total,date,point_vente')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut));
+  }catch(e){
+    el.innerHTML=`<div class="card" style="font-size:12px;color:var(--textm)">📈 CA des 6 derniers mois indisponible : ${_iaEscDash(String(e.message||e))}</div>`;
+    return;
+  }
   if(typeof estCloisonnePDV==='function' && estCloisonnePDV()){
     V=V.filter(v=>v.point_vente===(GP_POINT_VENTE||'Production'));
   }

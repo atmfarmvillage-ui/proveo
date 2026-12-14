@@ -1,5 +1,5 @@
 // ── UTILS ──────────────────────────────────────────
-function fmt(n){return new Intl.NumberFormat('fr-FR').format(Math.round(n||0));}
+function fmt(n){return new Intl.NumberFormat('fr-FR').format(Math.round(n||0)+0);}  // +0 : jamais « -0 »
 function fmtKg(n){return Number(n||0).toFixed(1);}
 function fmtDate(d){return d?new Date(d+'T12:00:00').toLocaleDateString('fr-FR'):'—';}
 function today(){return new Date().toISOString().slice(0,10);}

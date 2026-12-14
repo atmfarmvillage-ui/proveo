@@ -276,7 +276,7 @@ async function verifierAlerteStockMP(ingredientId){
     },0);
     // Trouver le MP (nom + seuil) dans le cache
     const ingr = (typeof GP_INGREDIENTS !== 'undefined' ? GP_INGREDIENTS : []).find(i=>i.id===ingredientId);
-    if(!ingr) return;
+    if(!ingr || ingr.actif===false) return; // désactivée : plus à racheter
     const seuil = Number(ingr.seuil_alerte||200);
     if(niveau >= seuil) return; // au-dessus du seuil → pas d'alerte
     // Récupérer les destinataires (admin + roles concernés)

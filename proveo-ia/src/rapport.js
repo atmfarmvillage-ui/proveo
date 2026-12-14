@@ -179,7 +179,7 @@ async function rapportQuotidien(env, adminId, jourDemande) {
     sb(env, `gp_ventes?admin_id=eq.${adminId}&date=eq.${jour}&deleted_at=is.null&select=montant_total,montant_paye,statut_paiement,qte_vendue`),
     sb(env, `gp_ventes?admin_id=eq.${adminId}&deleted_at=is.null&statut_paiement=neq.paye&select=montant_total,montant_paye,client_nom,date`),
     sb(env, `gp_lots?admin_id=eq.${adminId}&date=eq.${jour}&select=qte_produite,formule_nom`),
-    sb(env, `gp_ingredients?admin_id=eq.${adminId}&select=id,nom,seuil_alerte,prix_actuel`),
+    sb(env, `gp_ingredients?admin_id=eq.${adminId}&select=id,nom,seuil_alerte,prix_actuel,actif`),
     sb(env, `gp_caisses?admin_id=eq.${adminId}&actif=eq.true&select=id,nom,type,solde_initial`),
     sbTout(env, `gp_mouvements_caisse?admin_id=eq.${adminId}&select=caisse_id,type,montant,statut_transfert,caisse_dest_id,date_mouvement,description`),
     sb(env, `gp_clotures?admin_id=eq.${adminId}&select=caisse_id,date,cash_compte&order=date.desc&limit=2000`).catch(() => []),
@@ -207,7 +207,7 @@ async function rapportQuotidien(env, adminId, jourDemande) {
   const mvtsStock = await sbTout(env, `gp_stock_mp?admin_id=eq.${adminId}&select=ingredient_id,ingredient_nom,type,quantite`);
   const niveaux = niveauxMp(mvtsStock, fiches);
   const utilisees = await mpUtilisees(env, adminId, mvtsStock);
-  const alertes = (fiches || []).filter(f => utilisees.has(norm(f.nom))).map(f => {
+  const alertes = (fiches || []).filter(f => f.actif !== false && utilisees.has(norm(f.nom))).map(f => {
     const stock = niveaux[f.nom] || 0;
     const seuil = Number(f.seuil_alerte || SEUIL_MP_DEFAUT);
     return { nom: f.nom, stock, seuil, manque: Math.max(0, seuil - stock) };
@@ -321,12 +321,12 @@ async function rapportQuotidien(env, adminId, jourDemande) {
 // ══════════════════════════════════════════════════
 async function rapportStock(env, adminId) {
   const [fiches, mvts] = await Promise.all([
-    sb(env, `gp_ingredients?admin_id=eq.${adminId}&select=id,nom,seuil_alerte,prix_actuel`),
+    sb(env, `gp_ingredients?admin_id=eq.${adminId}&select=id,nom,seuil_alerte,prix_actuel,actif`),
     sbTout(env, `gp_stock_mp?admin_id=eq.${adminId}&select=ingredient_id,ingredient_nom,type,quantite`),
   ]);
   const niveaux = niveauxMp(mvts, fiches);
   const utilisees = await mpUtilisees(env, adminId, mvts);
-  const alertes = (fiches || []).filter(f => utilisees.has(norm(f.nom))).map(f => {
+  const alertes = (fiches || []).filter(f => f.actif !== false && utilisees.has(norm(f.nom))).map(f => {
     const stock = niveaux[f.nom] || 0;
     const seuil = Number(f.seuil_alerte || SEUIL_MP_DEFAUT);
     const prix = Number(f.prix_actuel || 0);
