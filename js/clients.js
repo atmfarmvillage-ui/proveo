@@ -78,19 +78,32 @@ async function saveClient(){
 
 // ── RÉGULARITÉ CLIENT (calculée depuis l'historique des ventes) ──
 let GP_CLIENT_STATS = null;
+let _clientStatsKO = false; // dernière lecture échouée : ne pas garder ce vide en mémoire
 async function loadClientStats(force){
-  if(GP_CLIENT_STATS && !force) return GP_CLIENT_STATS;
-  let _qStats=SB.from('gp_ventes')
-    .select('client_id,date,formule_nom,montant_total,point_vente')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).not('client_id','is',null);
-  if(typeof scopeQueryClientsPole==='function') _qStats=scopeQueryClientsPole(_qStats); // relation/fidélité partagée dans le pôle
-  const{data}=await _qStats;
+  if(GP_CLIENT_STATS && !force && !_clientStatsKO) return GP_CLIENT_STATS;
+  // Tout l'historique, page par page : au-delà de 1000 ventes la base tronque
+  // sans le dire, et un client fidèle passait pour perdu.
+  let data;
+  try{
+    data=await _impToutesPages(()=>{
+      const q=SB.from('gp_ventes')
+        .select('client_id,date,formule_nom,montant_total,point_vente')
+        .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).not('client_id','is',null);
+      return typeof scopeQueryClientsPole==='function' ? scopeQueryClientsPole(q) : q; // relation/fidélité partagée dans le pôle
+    });
+    _clientStatsKO=false;
+  }catch(e){
+    _clientStatsKO=true; GP_CLIENT_STATS={};
+    notify('Historique des clients illisible : '+(e.message||e),'r');
+    return GP_CLIENT_STATS;
+  }
   const map={};
   (data||[]).forEach(v=>{
     if(!v.client_id)return;
     const s=map[v.client_id]=map[v.client_id]||{dates:[],formules:{},totalCA:0};
     if(v.date)s.dates.push(v.date);
-    if(v.formule_nom)s.formules[v.formule_nom]=(s.formules[v.formule_nom]||0)+1;
+    // Une vente de plusieurs produits porte « A, B » : chacun compte pour lui.
+    if(v.formule_nom)v.formule_nom.split(', ').forEach(f=>{ s.formules[f]=(s.formules[f]||0)+1; });
     s.totalCA+=Number(v.montant_total||0);
     // Formule du dernier achat (pour le cycle d'élevage)
     if(v.date && (!s._ld || v.date>s._ld)){ s._ld=v.date; if(v.formule_nom) s.derniereFormule=v.formule_nom; }
@@ -116,12 +129,11 @@ async function loadClientStats(force){
   // qu'il a VERSÉ quelque chose. Les deux dates n'ont rien à voir : on peut
   // acheter tous les jours sans jamais payer.
   try{
-    const{data:_rg,error:_er}=await SB.from('gp_reglements_clients')
+    const _rg=await _impToutesPages(()=>SB.from('gp_reglements_clients')
       .select('client_id,date_paiement,montant')
-      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
-      .order('date_paiement',{ascending:false}).limit(5000);
-    if(_er) throw new Error(_er.message);
-    (_rg||[]).forEach(r=>{
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null));
+    _rg.sort((a,b)=>String(b.date_paiement||'').localeCompare(String(a.date_paiement||'')));
+    _rg.forEach(r=>{
       if(!r.client_id || !map[r.client_id]) return;
       const m=map[r.client_id];
       if(!m.dernierVers){ m.dernierVers=r.date_paiement; m.dernierVersMontant=Number(r.montant)||0; }

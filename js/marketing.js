@@ -60,20 +60,24 @@ async function renderMarketing(){
     : {from:'2000-01-01', to:'2999-12-31', label:'toute la période'};
 
   // Ventes sur la période + lots (coût réel) en parallèle
-  const [lignesRes, lotsRes] = await Promise.all([
+  // Page par page : `.limit(20000)` ne passe pas le plafond de 1000 lignes de la base.
+  let lignesTout, lots;
+  try{ [lignesTout, lots] = await Promise.all([
     // LIGNES de vente (1 ligne = 1 vraie formule) — pas gp_ventes.formule_nom qui concatène
-    SB.from('gp_ventes_lignes')
+    _impToutesPages(()=>SB.from('gp_ventes_lignes')
       .select('formule_nom,quantite,montant_ligne,prix_unitaire,type_produit,gp_ventes!inner(date,deleted_at,admin_id)')
       .eq('admin_id',GP_ADMIN_ID)
       .gte('gp_ventes.date',r.from).lte('gp_ventes.date',r.to)
-      .is('gp_ventes.deleted_at',null)
-      .limit(20000),
-    SB.from('gp_lots').select('formule_nom,cout_total,nb_sacs,poids_sac,qte_produite')
-      .eq('admin_id',GP_ADMIN_ID)
-  ]);
+      .is('gp_ventes.deleted_at',null)),
+    _impToutesPages(()=>SB.from('gp_lots').select('formule_nom,cout_total,nb_sacs,poids_sac,qte_produite')
+      .eq('admin_id',GP_ADMIN_ID))
+  ]); }catch(e){
+    root.innerHTML = '<div class="card"><div style="padding:20px;color:var(--textm);text-align:center">Analyse indisponible, lecture incomplète : '+String(e.message||e).replace(/</g,'&lt;')+'</div></div>';
+    MKT_ROWS = [];
+    return;
+  }
   // Garder uniquement les lignes de formules (exclure MP, ferme, prestation, véto)
-  const lignes = (lignesRes.data || []).filter(l=> !['mp','ferme','prestation','veto'].includes(l.type_produit));
-  const lots = lotsRes.data || [];
+  const lignes = lignesTout.filter(l=> !['mp','ferme','prestation','veto'].includes(l.type_produit));
 
   // Coût/kg RÉEL par formule (depuis les lots de production, toutes périodes pour la stabilité)
   const lotAgg = {};
@@ -624,11 +628,16 @@ async function mktRenderDowntrade(){
   if(!zone) return;
   const J=86400000, now=Date.now();
   const d2=new Date(now-2*_MKT_DT_FEN*J).toISOString().slice(0,10);
-  let q=SB.from('gp_ventes').select('client_id,client_nom,date,qte_vendue,montant_total')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).not('client_id','is',null).gte('date',d2);
-  if(typeof scopeQueryPDV==='function') q=scopeQueryPDV(q);
-  const{data}=await q;
-  const V=data||[];
+  // 120 jours dépassent 1000 ventes : tronquées, les plus récentes manquaient et
+  // de bons clients passaient pour des clients en baisse.
+  let V;
+  try{
+    V=await _impToutesPages(()=>{
+      const q=SB.from('gp_ventes').select('client_id,client_nom,date,qte_vendue,montant_total')
+        .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).not('client_id','is',null).gte('date',d2);
+      return typeof scopeQueryPDV==='function' ? scopeQueryPDV(q) : q;
+    });
+  }catch(e){ zone.textContent='Clients en perte de vitesse : lecture incomplète ('+(e.message||e)+')'; return; }
   const cut=now-_MKT_DT_FEN*J;
   const agg={};
   V.forEach(v=>{

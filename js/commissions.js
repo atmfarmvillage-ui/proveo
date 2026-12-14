@@ -177,7 +177,9 @@ async function renderCommissions(){
   }
 
   // Commissions (scopées : un PDV ne voit que les siennes)
-  let q=SB.from('gp_commissions').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false}).limit(5000);
+  // Toutes les lignes, page par page : le serveur coupe sans prévenir à 1000.
+  const construire=()=>{
+  let q=SB.from('gp_commissions').select('*').eq('admin_id',GP_ADMIN_ID);
   if(!gestion){
     // Une commerciale n'est rattachée à aucun PDV : sans ce filtre elle ne verrait rien.
     const mien=(typeof GP_MEMBRE_ID!=='undefined' && GP_MEMBRE_ID) ? GP_MEMBRE_ID : null;
@@ -187,12 +189,19 @@ async function renderCommissions(){
     else if(mien)       q=q.eq('beneficiaire_id',mien);
     else                q=q.eq('point_vente','__aucun__');   // ni PDV ni identité : on ne montre rien
   }
-  const{data,error}=await q;
-  if(error){
-    root.innerHTML=`<div class="card"><div style="padding:16px;color:var(--textm)">Le suivi des commissions n'est pas encore activé. Passe le SQL <b>gp_commissions</b> (fourni dans le chat).</div></div>`;
+  return q;
+  };
+  let C;
+  try{
+    C=await _impToutesPages(construire);
+  }catch(error){
+    const msg=String(error&&error.message||error);
+    root.innerHTML=/gp_commissions/.test(msg)&&/exist|schema cache/i.test(msg)
+      ? `<div class="card"><div style="padding:16px;color:var(--textm)">Le suivi des commissions n'est pas encore activé. Passe le SQL <b>gp_commissions</b> (fourni dans le chat).</div></div>`
+      : `<div class="card"><div style="padding:16px;color:var(--red)">Commissions illisibles, lecture incomplète : ${msg}</div></div>`;
     return;
   }
-  const C=data||[];
+  C.sort((x,y)=>String(y.date||'').localeCompare(String(x.date||'')));
 
   // Agrégats par PDV
   const parPdv={};
@@ -287,16 +296,14 @@ async function _commApporteBloc(lignesComm, mois){
   const d0=mois+'-01';
   let V=[], CL=[];
   try{
-    const[rv,rc]=await Promise.all([
-      SB.from('gp_ventes').select('id,date,client_id,client_nom,point_vente,montant_total')
-        .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',d0)
-        .order('date',{ascending:false}).limit(5000),
-      SB.from('gp_clients').select('id,nom,attribution,responsable_nom')
-        .eq('admin_id',GP_ADMIN_ID).limit(5000),
+    // Page par page : un mois dépasse vite 1000 ventes, et le serveur coupe sans prévenir.
+    [V,CL]=await Promise.all([
+      _impToutesPages(()=>SB.from('gp_ventes').select('id,date,client_id,client_nom,point_vente,montant_total')
+        .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',d0)),
+      _impToutesPages(()=>SB.from('gp_clients').select('id,nom,attribution,responsable_nom')
+        .eq('admin_id',GP_ADMIN_ID)),
     ]);
-    if(rv.error) throw rv.error;
-    if(rc.error) throw rc.error;
-    V=rv.data||[]; CL=rc.data||[];
+    V.sort((x,y)=>String(y.date||'').localeCompare(String(x.date||'')));
   }catch(e){
     // Un bloc muet ferait chercher un chiffre qui n'existe pas : on dit pourquoi.
     return `<div class="card"><div class="card-title"><div class="ct-left"><span>🤝 Apporté par</span></div></div>
