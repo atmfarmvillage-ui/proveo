@@ -18,17 +18,18 @@ async function renderComparatifPDV(){
   const safe=async(q)=>{try{return await q;}catch(e){return {data:[]};}};
   const[{data:ventes},{data:depenses},{data:stock},{data:lots},{data:vlignes},{data:salaires}]=await Promise.all([
     _lirePages(()=>SB.from('gp_ventes').select('point_vente,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin),'Ventes'),
-    _lirePages(()=>SB.from('gp_depenses').select('point_vente,montant').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),'Dépenses'),
+    _lirePages(()=>SB.from('gp_depenses').select('id,point_vente,montant').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),'Dépenses'),
     safe(SB.from('gp_stock_produits_pdv').select('pdv_nom,qte_disponible,seuil_critique').eq('admin_id',GP_ADMIN_ID)),
     _lirePages(()=>SB.from('gp_lots').select('formule_nom,cout_total,nb_sacs,poids_sac,qte_produite').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),'Lots'),
     _lirePages(()=>SB.from('gp_ventes_lignes').select('formule_nom,quantite,gp_ventes!inner(point_vente,date,deleted_at)').eq('admin_id',GP_ADMIN_ID).gte('gp_ventes.date',debut).lte('gp_ventes.date',fin).is('gp_ventes.deleted_at',null),'Lignes de vente'),
     safe(SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',m)),
   ]);
 
+  const depPDV=await depensesHorsSalaires(depenses);   // les salaires sont une ligne à part
   const byPDV={};
   const get=(p)=>{const k=p||'Production'; if(!byPDV[k])byPDV[k]={ca:0,enc:0,dep:0,nb:0,alertes:0}; return byPDV[k];};
   (ventes||[]).forEach(v=>{const o=get(v.point_vente); o.ca+=Number(v.montant_total||0); o.enc+=Number(v.montant_paye||0); o.nb++;});
-  (depenses||[]).forEach(d=>{const o=get(d.point_vente); o.dep+=Number(d.montant||0);});
+  depPDV.forEach(d=>{const o=get(d.point_vente); o.dep+=Number(d.montant||0);});
   (stock||[]).forEach(s=>{const o=get(s.pdv_nom); if(Number(s.qte_disponible||0)<=Number(s.seuil_critique||0)) o.alertes++;});
 
   const lignes=Object.entries(byPDV).sort((a,b)=>b[1].ca-a[1].ca);
@@ -154,7 +155,7 @@ async function renderDashboard(){
   ]=await Promise.all([
     _lirePages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,statut_paiement,point_vente,date,client_nom,formule_nom,qte_vendue').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mDebut).lte('date',mFin),'Ventes'),
     safe(SB.from('gp_ventes').select('id,client_id,montant_total,montant_paye,statut_paiement,client_nom,formule_nom,qte_vendue,point_vente,date,recu_imprime,wa_envoye,sms_envoye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).eq('date',(typeof today==='function'?today():new Date().toISOString().slice(0,10)))),
-    _lirePages(()=>SB.from('gp_depenses').select('montant,date').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin),'Dépenses'),
+    _lirePages(()=>SB.from('gp_depenses').select('id,montant,date').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin),'Dépenses'),
     _lirePages(()=>SB.from('gp_achats_paiements').select('montant,date_paiement').eq('admin_id',GP_ADMIN_ID).gte('date_paiement',mDebut).lte('date_paiement',mFin),'Paiements fournisseurs'),
     safe(SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',m)),
     _lirePages(()=>SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,date,formule_nom,ref,espece').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin),'Lots'),
@@ -180,7 +181,7 @@ async function renderDashboard(){
   const _matchPV = v => (typeof appartientAuPDV==='function') ? appartientAuPDV(v.point_vente) : (vueComplete || v.point_vente===monPDVDash);
   const VMois = vueComplete ? ventesMoisD : ventesMoisD.filter(_matchPV);
   const VJ = vueComplete ? toutesVentesD : toutesVentesD.filter(_matchPV);
-  const D=depensesD;
+  const D=await depensesHorsSalaires(depensesD);   // salaires comptés une seule fois
   const PA=paiementsMP;
   const SAL=salairesD;
   const LM=lotsMoisD;

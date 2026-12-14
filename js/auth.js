@@ -28,6 +28,22 @@ async function _lirePages(construire, quoi){
   }
 }
 
+// Un salaire réglé par « Payer » existe DEUX fois : la fiche de paie (gp_salaires)
+// et la dépense qui a sorti l'argent. Tout total « dépenses + salaires » doit
+// donc retirer la dépense, et garder la fiche, rangée dans SON mois.
+// On se fie au lien depense_id, jamais à la catégorie : un salaire saisi à la
+// main en dépense, sans fiche de paie, doit rester compté.
+async function idsDepensesDeSalaires(){
+  const{data}=await _lirePages(()=>SB.from('gp_salaires').select('id,depense_id')
+    .eq('admin_id',GP_ADMIN_ID).not('depense_id','is',null),'Salaires payés (dépenses peut-être comptées deux fois) : lecture');
+  return new Set((data||[]).map(s=>s.depense_id));
+}
+// `D` doit contenir la colonne id.
+async function depensesHorsSalaires(D, ids){
+  const s=ids||await idsDepensesDeSalaires();
+  return (D||[]).filter(d=>!s.has(d.id));
+}
+
 // Sépare le CA d'une liste de ventes entre provenderie (formules + MP) et ferme (lapin/œuf/poulet).
 // Retourne deux maps { venteId => montant } : provenderie + ferme.
 // Pour les ventes anciennes sans lignes ferme, tout va dans provenderie automatiquement.

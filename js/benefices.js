@@ -55,7 +55,7 @@ async function calculerBenefPeriode(debut, fin){
   const[ventes,depenses,pmtsMP,salaires,lots,stockSorties]=await Promise.all([
     _impToutesPages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,point_vente')
       .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin)),
-    _impToutesPages(()=>SB.from('gp_depenses').select('montant,categorie')
+    _impToutesPages(()=>SB.from('gp_depenses').select('id,montant,categorie')
       .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),
     _impToutesPages(()=>SB.from('gp_achats_paiements').select('montant')
       .eq('admin_id',GP_ADMIN_ID).gte('date_paiement',debut).lte('date_paiement',fin)),
@@ -68,7 +68,7 @@ async function calculerBenefPeriode(debut, fin){
       .gte('date',debut).lte('date',fin))
   ]);
 
-  const V=ventes||[];const D=depenses||[];
+  const V=ventes||[];const D=await depensesHorsSalaires(depenses);   // salaires comptés une seule fois
   const PA=pmtsMP||[];const SAL=salaires||[];
   const L=lots||[];const SS=stockSorties||[];
 

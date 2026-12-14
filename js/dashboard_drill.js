@@ -599,8 +599,7 @@ function relancerTousImpayes(){
 async function drillDepenses(){
   const {debut, fin} = _moisRangeCe();
   const{data:D}=await _lirePages(()=>_drillScopePV(SB.from('gp_depenses').select('*')
-    .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),'Dépenses')
-    .order('date',{ascending:false});
+    .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin).order('date',{ascending:false})),'Dépenses');
   const dep = D||[];
   const total = dep.reduce((s,d)=>s+Number(d.montant||0),0);
 

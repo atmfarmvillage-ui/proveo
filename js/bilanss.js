@@ -21,6 +21,7 @@ async function renderBilanDepenses(depData){
       .gte('date',mois+'-01').lte('date',_finMois(mois)),'Dépenses');
     D=data||[];
   }
+  D=await depensesHorsSalaires(D);   // les fiches de paie sont ajoutées plus bas
 
   // Ajouter paiements MP + salaires
   const[{data:pmts},{data:sals}]=await Promise.all([

@@ -18,7 +18,7 @@ async function renderBilanAvance(){
   const[ventesRes,depRes,lotsRes,salRes]=await Promise.all([
     _lirePages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,statut_paiement,point_vente,date')
       .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',finMois(mois)),'Ventes'),
-    _lirePages(()=>SB.from('gp_depenses').select('montant,categorie,description,point_vente,date,prix_unitaire,quantite')
+    _lirePages(()=>SB.from('gp_depenses').select('id,montant,categorie,description,point_vente,date,prix_unitaire,quantite')
       .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),'Dépenses'),
     _lirePages(()=>SB.from('gp_lots').select('formule_nom,quantite_kg,cout_total,date')
       .eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)),'Lots'),
@@ -27,7 +27,7 @@ async function renderBilanAvance(){
   ]);
 
   const ventes=ventesRes.data||[];
-  const depenses=depRes.data||[];
+  const depenses=await depensesHorsSalaires(depRes.data);   // salaires comptés une seule fois
   const lots=lotsRes.data||[];
   const salaires=salRes.data||[];
 
@@ -142,12 +142,13 @@ async function renderBilanAnnuel(){
   const mois=['01','02','03','04','05','06','07','08','09','10','11','12'];
   const nomsMois=['Jan','Fév','Mar','Avr','Mai','Jun','Jul','Aoû','Sep','Oct','Nov','Déc'];
 
+  const idsSal=await idsDepensesDeSalaires();   // une seule lecture pour les 12 mois
   const donnees=await Promise.all(mois.map(async(m)=>{
     const moisStr=`${annee}-${m}`;
     const[v,d,s]=await Promise.all([
       _lirePages(()=>SB.from('gp_ventes').select('id,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
         .gte('date',moisStr+'-01').lte('date',_finMois(moisStr)),'Ventes'),
-      _lirePages(()=>SB.from('gp_depenses').select('montant').eq('admin_id',GP_ADMIN_ID)
+      _lirePages(()=>SB.from('gp_depenses').select('id,montant').eq('admin_id',GP_ADMIN_ID)
         .gte('date',moisStr+'-01').lte('date',_finMois(moisStr)),'Dépenses'),
       SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',moisStr)
     ]);
@@ -158,7 +159,7 @@ async function renderBilanAnnuel(){
     // Charges = dépenses courantes + salaires + achats MP payés ce mois
     const{data:pmtsMP}=await _lirePages(()=>SB.from('gp_achats_paiements').select('montant')
       .eq('admin_id',GP_ADMIN_ID).gte('date_paiement',moisStr+'-01').lte('date_paiement',_finMois(moisStr)),'Paiements fournisseurs');
-    const charges=(d.data||[]).reduce((s,x)=>s+Number(x.montant||0),0)+
+    const charges=(await depensesHorsSalaires(d.data,idsSal)).reduce((s,x)=>s+Number(x.montant||0),0)+
                   (s.data||[]).reduce((s,x)=>s+Number(x.montant||0),0)+
                   (pmtsMP||[]).reduce((s,x)=>s+Number(x.montant||0),0);
     return{mois:nomsMois[+m-1],recettes,charges,benefice:recettes-charges};
@@ -218,7 +219,7 @@ async function envoyerBilanWhatsApp(mois){
   const[ventesRes,depRes,salRes]=await Promise.all([
     _lirePages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
       .gte('date',mois+'-01').lte('date',finMois(mois)),'Ventes'),
-    _lirePages(()=>SB.from('gp_depenses').select('montant').eq('admin_id',GP_ADMIN_ID)
+    _lirePages(()=>SB.from('gp_depenses').select('id,montant').eq('admin_id',GP_ADMIN_ID)
       .gte('date',mois+'-01').lte('date',finMois(mois)),'Dépenses'),
     SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',mois)
   ]);
@@ -232,7 +233,7 @@ async function envoyerBilanWhatsApp(mois){
     const r=ratioProvenderie(v.id,caProvMap,caFermeMap);
     encaisse += Number(v.montant_paye||0)*r;
   });
-  const depenses=(depRes.data||[]).reduce((s,d)=>s+Number(d.montant||0),0);
+  const depenses=(await depensesHorsSalaires(depRes.data)).reduce((s,d)=>s+Number(d.montant||0),0);
   const salaires=(salRes.data||[]).reduce((s,x)=>s+Number(x.montant||0),0);
   const benefice=encaisse-depenses-salaires;
 
