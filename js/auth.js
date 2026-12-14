@@ -884,11 +884,27 @@ function appartientAuPoleClients(pv){
   return pv===GP_POINT_VENTE;
 }
 async function loadClients(){
-  let q=SB.from('gp_clients').select('*').eq('admin_id',GP_ADMIN_ID).order('total_achats',{ascending:false});
-  // Pôle central : Production + Principal partagent leurs clients ; un secondaire reste isolé.
-  q=scopeQueryClientsPole(q);
-  const{data}=await q;
-  GP_CLIENTS=data||[];
+  // Page par page : le serveur coupe à 1000 lignes sans prévenir. Tri par id en
+  // second pour que les pages ne se chevauchent pas quand deux clients ont le même total.
+  let tout=[], from=0;
+  try{
+    for(;;){
+      let q=SB.from('gp_clients').select('*').eq('admin_id',GP_ADMIN_ID)
+        .order('total_achats',{ascending:false}).order('id',{ascending:true});
+      // Pôle central : Production + Principal partagent leurs clients ; un secondaire reste isolé.
+      q=scopeQueryClientsPole(q);
+      const{data,error}=await q.range(from,from+999);
+      if(error) throw error;
+      if(!data||!data.length) break;
+      tout=tout.concat(data);
+      if(data.length<1000) break;
+      from+=1000;
+    }
+  }catch(e){
+    // On garde ce qui a été lu, mais on dit que la liste est incomplète.
+    if(typeof notify==='function') notify('Liste des clients incomplète : '+String(e&&e.message||e),'r');
+  }
+  GP_CLIENTS=tout;
 }
 async function loadPrix(){
   const{data}=await SB.from('gp_prix_formules').select('*').eq('admin_id',GP_ADMIN_ID);
