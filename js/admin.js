@@ -1131,6 +1131,7 @@ function renderCustomFormules(){
         <div style="font-size:10px;color:var(--textm)">${f.stade||'—'} · ${f.ingredients?.length||0} MP · ${fmt(f.prix_defaut)} F/kg</div>
       </div>
       <div style="display:flex;gap:4px">
+        ${typeof feEstEssai === 'function' && feEstEssai(f.nom) ? `<button class="btn btn-g btn-sm" onclick="feOuvrir('${f.id}')" style="padding:4px 8px" title="L'essai est gagné : sa recette remplace celle de la formule de production">✅ Production</button>` : ''}
         <button class="btn btn-out btn-sm" onclick="editerFormule('${f.id}')" style="padding:4px 8px">✏️</button>
         <button class="btn btn-red btn-sm" onclick="supprimerFormule('${f.id}')" style="padding:4px 8px">✕</button>
       </div>
