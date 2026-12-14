@@ -1480,14 +1480,19 @@ async function saveAppel(){
 // ── CLASSEMENT ─────────────────────────────────────
 async function renderClassement(){
   const periode=document.getElementById('class-filtre-periode')?.value||'all';
+  const now=new Date();
+  // Reconstruite à CHAQUE page : le classement « depuis toujours » dépasse 1000 ventes.
+  const construire=()=>{
   let q=SB.from('gp_ventes').select('client_id,client_nom,client_tel,qte_vendue,montant_total,date,point_vente').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null);
   if(typeof scopeQueryPDV==='function') q=scopeQueryPDV(q); // cloisonnement : chaque PDV ne classe QUE ses clients
-  const now=new Date();
-  if(periode==='month'){const m=thisMonth();q=q.gte('date',m+'-01').lte('date',m+'-31');}
+  if(periode==='month'){const m=thisMonth();q=q.gte('date',m+'-01').lte('date',_finMois(m));}
   else if(periode==='3months'){const d=new Date(now);d.setMonth(d.getMonth()-3);q=q.gte('date',d.toISOString().slice(0,10));}
   else if(periode==='year'){q=q.gte('date',now.getFullYear()+'-01-01');}
-  const{data:V}=await q;
-  const ventes=V||[];
+  return q;
+  };
+  let ventes;
+  try{ ventes=await _impToutesPages(construire); }
+  catch(e){ notify('Classement indisponible, lecture incomplète : '+(e.message||e),'r'); return; }
   // Aggregate by client
   const stats={};
   ventes.forEach(v=>{

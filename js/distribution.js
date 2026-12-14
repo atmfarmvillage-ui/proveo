@@ -152,37 +152,52 @@ function _ligneStock(rows, formuleNom){
 }
 
 async function calcTracabiliteStockAll(){
-  const [liv, vts, stk, lots] = await Promise.all([
-    SB.from('gp_livraisons_pdv').select('pdv_source_nom,pdv_dest_nom,formule_nom,qte_envoyee,qte_confirmee,poids_sac,statut').eq('admin_id',GP_ADMIN_ID),
-    SB.from('gp_ventes').select('point_vente,formule_nom,qte_vendue').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null),
-    SB.from('gp_stock_produits_pdv').select('pdv_nom,formule_nom,qte_disponible').eq('admin_id',GP_ADMIN_ID),
-    SB.from('gp_lots').select('formule_nom,qte_produite,nb_sacs,poids_sac,sacs_detail,kg_vrac,kg_pertes,pdv_production').eq('admin_id',GP_ADMIN_ID)
+  const A=q=>q.eq('admin_id',GP_ADMIN_ID);
+  // Tout l'historique, page par page : au-delà de 1000 lignes la base tronque
+  // sans le dire, et chaque vente manquante devenait un faux écart de stock.
+  const [liv, vts, vlg, stk, lots] = await Promise.all([
+    _impToutesPages(()=>A(SB.from('gp_livraisons_pdv').select('pdv_source_nom,pdv_dest_nom,formule_nom,qte_envoyee,qte_confirmee,poids_sac,statut'))),
+    _impToutesPages(()=>A(SB.from('gp_ventes').select('id,point_vente,formule_nom,qte_vendue')).is('deleted_at',null)),
+    _impToutesPages(()=>A(SB.from('gp_ventes_lignes').select('vente_id,formule_nom,quantite,type_produit'))),
+    _impToutesPages(()=>A(SB.from('gp_stock_produits_pdv').select('pdv_nom,formule_nom,qte_disponible'))),
+    _impToutesPages(()=>A(SB.from('gp_lots').select('formule_nom,qte_produite,nb_sacs,poids_sac,sacs_detail,kg_vrac,kg_pertes,pdv_production')))
   ]);
   const map={};
   // La clé ignore la casse : deux orthographes du même aliment ne doivent pas
   // donner deux lignes de traçabilité dont aucune ne tombe juste.
   const get=(p,f)=>{ const k=(p||'Production')+'||'+_normFormule(f); if(!map[k]) map[k]={pdv:p||'Production',produit:f,recu:0,produit_kg:0,vendu:0,redistribue:0,stock:0,perte_kg:0}; return map[k]; };
   // Reçu (dest) / redistribué (source) — livraisons confirmées, converties en kg
-  (liv.data||[]).forEach(l=>{
+  liv.forEach(l=>{
     if(!l.formule_nom) return;
     const kg=Number(l.qte_confirmee||l.qte_envoyee||0)*Number(l.poids_sac||1);
     if(l.pdv_dest_nom)   get(l.pdv_dest_nom,l.formule_nom).recu += kg;
     if(l.pdv_source_nom) get(l.pdv_source_nom,l.formule_nom).redistribue += kg;
   });
   // Vendu (ventes) — déjà en kg
-  (vts.data||[]).forEach(v=>{ if(v.formule_nom) get(v.point_vente||'Production',v.formule_nom).vendu += Number(v.qte_vendue||0); });
+  // Ligne par ligne : une vente de plusieurs aliments porte « A, B » comme nom,
+  // ses kilos allaient à un produit qui n'existe pas. Le nom de la vente ne sert
+  // plus que pour les anciennes ventes sans lignes.
+  const parVente={};
+  vlg.forEach(l=>{ (parVente[l.vente_id]=parVente[l.vente_id]||[]).push(l); });
+  vts.forEach(v=>{
+    const pv=v.point_vente||'Production';
+    const lg=parVente[v.id];
+    // MP, véto, ferme et prestations ne sortent pas du stock d'aliments.
+    if(lg) lg.forEach(l=>{ if(l.formule_nom && (!l.type_produit||l.type_produit==='formule')) get(pv,l.formule_nom).vendu += Number(l.quantite||0); });
+    else if(v.formule_nom) get(pv,v.formule_nom).vendu += Number(v.qte_vendue||0);
+  });
   // Produit (lots) → entrées du PDV QUI A PRODUIT (pas de la « Production »
   // littérale : le stock, lui, est crédité à lot.pdv_production).
   // Et on compte l’OBTENU, pas le lancé : sinon l’écran annonce un écart égal au
   // cumul des pertes de fabrication, et on cherche un voleur qui n’existe pas.
-  (lots.data||[]).forEach(l=>{
+  lots.forEach(l=>{
     if(!l.formule_nom) return;
     const g = get(l.pdv_production||'Production', l.formule_nom);
     g.produit_kg += _lotObtenuKg(l);
     g.perte_kg   += Number(l.kg_pertes||0);
   });
   // Stock actuel
-  (stk.data||[]).forEach(s=>{ if(s.formule_nom) get(s.pdv_nom,s.formule_nom).stock = Number(s.qte_disponible||0); });
+  stk.forEach(s=>{ if(s.formule_nom) get(s.pdv_nom,s.formule_nom).stock = Number(s.qte_disponible||0); });
   return Object.values(map).map(o=>{
     const entrees=o.recu+o.produit_kg;
     const theorique=entrees - o.vendu - o.redistribue;

@@ -12,24 +12,31 @@ async function renderBenefices(){
   const annee=now.getFullYear().toString();
 
   // Calculer les 3 périodes en parallèle
-  const[jour,moisData,anneeData]=await Promise.all([
-    calculerBenefPeriode(today,today),
-    calculerBenefPeriode(mois+'-01',_finMois(mois)),
-    calculerBenefPeriode(annee+'-01-01',annee+'-12-31')
-  ]);
+  let jour,moisData,anneeData;
+  try{
+    [jour,moisData,anneeData]=await Promise.all([
+      calculerBenefPeriode(today,today),
+      calculerBenefPeriode(mois+'-01',_finMois(mois)),
+      calculerBenefPeriode(annee+'-01-01',annee+'-12-31')
+    ]);
+  }catch(e){
+    const k=document.getElementById('benef-kpis'); if(k) k.textContent='Bénéfices indisponibles, lecture incomplète : '+(e.message||e);
+    const dt=document.getElementById('benef-detail'); if(dt) dt.innerHTML='';
+    return;
+  }
 
   // KPIs rapides
   document.getElementById('benef-kpis').innerHTML=`
     <div class="stat-box" style="cursor:pointer;${_benefPeriode==='jour'?'border-color:rgba(22,163,74,.5)':''}" onclick="setPeriodeBenef('jour')">
-      <div class="stat-val" style="font-size:22px;color:${jour.net>=0?'var(--green)':'var(--red)'}">${fmt(jour.net)} F</div>
+      <div class="stat-val" style="font-size:22px;color:${jour.benefNet>=0?'var(--green)':'var(--red)'}">${fmt(jour.benefNet)} F</div>
       <div class="stat-lbl">Bénéfice du jour</div>
     </div>
     <div class="stat-box" style="cursor:pointer;${_benefPeriode==='mois'?'border-color:rgba(22,163,74,.5)':''}" onclick="setPeriodeBenef('mois')">
-      <div class="stat-val" style="font-size:22px;color:${moisData.net>=0?'var(--green)':'var(--red)'}">${fmt(moisData.net)} F</div>
+      <div class="stat-val" style="font-size:22px;color:${moisData.benefNet>=0?'var(--green)':'var(--red)'}">${fmt(moisData.benefNet)} F</div>
       <div class="stat-lbl">Bénéfice du mois</div>
     </div>
     <div class="stat-box" style="cursor:pointer;${_benefPeriode==='annee'?'border-color:rgba(22,163,74,.5)':''}" onclick="setPeriodeBenef('annee')">
-      <div class="stat-val" style="font-size:22px;color:${anneeData.net>=0?'var(--green)':'var(--red)'}">${fmt(anneeData.net)} F</div>
+      <div class="stat-val" style="font-size:22px;color:${anneeData.benefNet>=0?'var(--green)':'var(--red)'}">${fmt(anneeData.benefNet)} F</div>
       <div class="stat-lbl">Bénéfice ${annee}</div>
     </div>`;
 
@@ -44,23 +51,21 @@ function setPeriodeBenef(periode){
 }
 
 async function calculerBenefPeriode(debut, fin){
-  const[
-    {data:ventes},{data:depenses},{data:pmtsMP},{data:salaires},
-    {data:lots},{data:stockSorties}
-  ]=await Promise.all([
-    SB.from('gp_ventes').select('id,montant_total,montant_paye,point_vente')
-      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin),
-    SB.from('gp_depenses').select('montant,categorie')
-      .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),
-    SB.from('gp_achats_paiements').select('montant')
-      .eq('admin_id',GP_ADMIN_ID).gte('date_paiement',debut).lte('date_paiement',fin),
-    SB.from('gp_salaires').select('montant')
-      .eq('admin_id',GP_ADMIN_ID).gte('mois',debut.slice(0,7)).lte('mois',fin.slice(0,7)),
-    SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,kg_pertes,cout_mp,cout_main_oeuvre,cout_emballage,cout_total,formule_nom,espece')
-      .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),
-    SB.from('gp_stock_mp').select('quantite,prix_unit,ingredient_nom')
+  // Page par page : sur une année, ventes et sorties de stock dépassent 1000 lignes.
+  const[ventes,depenses,pmtsMP,salaires,lots,stockSorties]=await Promise.all([
+    _impToutesPages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,point_vente')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin)),
+    _impToutesPages(()=>SB.from('gp_depenses').select('montant,categorie')
+      .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),
+    _impToutesPages(()=>SB.from('gp_achats_paiements').select('montant')
+      .eq('admin_id',GP_ADMIN_ID).gte('date_paiement',debut).lte('date_paiement',fin)),
+    _impToutesPages(()=>SB.from('gp_salaires').select('montant')
+      .eq('admin_id',GP_ADMIN_ID).gte('mois',debut.slice(0,7)).lte('mois',fin.slice(0,7))),
+    _impToutesPages(()=>SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,kg_pertes,cout_mp,cout_main_oeuvre,cout_emballage,cout_total,formule_nom,espece')
+      .eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),
+    _impToutesPages(()=>SB.from('gp_stock_mp').select('quantite,prix_unit,ingredient_nom')
       .eq('admin_id',GP_ADMIN_ID).eq('type','sortie_production')
-      .gte('date',debut).lte('date',fin)
+      .gte('date',debut).lte('date',fin))
   ]);
 
   const V=ventes||[];const D=depenses||[];
