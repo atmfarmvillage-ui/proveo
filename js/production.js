@@ -573,7 +573,7 @@ async function coutMoReelParKg(force){
     const [rOuv, rSal, rLots] = await Promise.all([
       SB.from('gp_ouvriers').select('id,equipe_production').eq('admin_id', GP_ADMIN_ID),
       SB.from('gp_salaires').select('ouvrier_id,montant,net_a_payer,mois').eq('admin_id', GP_ADMIN_ID).eq('mois', mois),
-      SB.from('gp_lots').select('qte_produite,date').eq('admin_id', GP_ADMIN_ID).gte('date', debut).lte('date', fin),
+      _lirePages(()=>SB.from('gp_lots').select('qte_produite,date').eq('admin_id', GP_ADMIN_ID).gte('date', debut).lte('date', fin),'Lots'),
     ]);
     const prod = new Set((rOuv.data || []).filter(o => o.equipe_production).map(o => o.id));
     if(!prod.size){ _moTaux = Object.assign({}, vide, { source: 'aucun ouvrier marque production' }); return _moTaux; }
@@ -1483,7 +1483,7 @@ function exportInventaireExcel(){ exportInventaire('excel','tout'); }
 // ── RAPPORT PRODUCTION ─────────────────────────────
 async function renderRapport(){
   const mois=document.getElementById('rpt-mois')?.value||thisMonth();
-  const{data:L}=await SB.from('gp_lots').select('*').eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)).order('date');
+  const{data:L}=await _lirePages(()=>SB.from('gp_lots').select('*').eq('admin_id',GP_ADMIN_ID).gte('date',mois+'-01').lte('date',finMois(mois)).order('date'),'Lots');
   const lots=L||[];
   if(!lots.length){document.getElementById('rapport-content').innerHTML='<div class="card"><div style="color:var(--textm);font-size:13px;text-align:center;padding:20px">Aucune production pour ce mois.</div></div>';return;}
   // Group by espece
@@ -1667,8 +1667,8 @@ async function renderBilanProduction(lotsData){
   if(!L){
     const mDebut=mois+'-01';
     const mFin=_finMois(mois);
-    const{data}=await SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,kg_pertes,formule_nom,espece,date')
-      .eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin);
+    const{data}=await _lirePages(()=>SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,kg_pertes,formule_nom,espece,date')
+      .eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin),'Lots');
     L=data||[];
   }
 

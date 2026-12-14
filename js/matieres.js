@@ -367,10 +367,10 @@ async function calculerSeuilDynamique(){
   dateLimite.setDate(dateLimite.getDate()-28);
   const dateStr=dateLimite.toISOString().slice(0,10);
 
-  const{data:sorties}=await SB.from('gp_stock_mp').select('ingredient_nom,quantite')
+  const{data:sorties}=await _lirePages(()=>SB.from('gp_stock_mp').select('ingredient_nom,quantite')
     .eq('admin_id',GP_ADMIN_ID)
     .eq('type','sortie_production')
-    .gte('date',dateStr);
+    .gte('date',dateStr),'Mouvements de stock MP');
 
   if(!sorties?.length){notify('Pas assez de données de consommation','r');return;}
 

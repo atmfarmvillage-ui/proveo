@@ -1780,10 +1780,13 @@ const TEMPLATES_TOP3=[
 
 async function envoyerMessagesTop3(){
   const mois=new Date().toISOString().slice(0,7);
-  let _qTop=SB.from('gp_ventes').select('client_id,client_nom,montant_total,date,point_vente')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',_finMois(mois));
-  if(typeof scopeQueryPDV==='function') _qTop=scopeQueryPDV(_qTop); // top 3 du PDV, pas du réseau
-  const{data:V}=await _qTop;
+  const{data:V,error:_eTop}=await _lirePages(()=>{
+    let _qTop=SB.from('gp_ventes').select('client_id,client_nom,montant_total,date,point_vente')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',_finMois(mois));
+    if(typeof scopeQueryPDV==='function') _qTop=scopeQueryPDV(_qTop); // top 3 du PDV, pas du réseau
+    return _qTop;
+  },'Ventes du mois');
+  if(_eTop) return;   // pas de « top 3 » envoyé aux clients sur une lecture coupée
 
   const stats={};
   (V||[]).forEach(v=>{

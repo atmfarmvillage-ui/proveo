@@ -520,13 +520,15 @@ async function loadFavorisFormules(){
   GP_FAVORIS_FORMULES = [];
   try{
     const il_y_a_30j = new Date(Date.now()-30*86400000).toISOString().slice(0,10);
-    let q = SB.from('gp_ventes_lignes')
-      .select('formule_nom,quantite,gp_ventes!inner(point_vente,date,admin_id)')
-      .eq('admin_id',GP_ADMIN_ID)
-      .eq('type_produit','formule')
-      .gte('gp_ventes.date', il_y_a_30j);
-    if(GP_POINT_VENTE) q = q.eq('gp_ventes.point_vente', GP_POINT_VENTE);
-    const{data}=await q;
+    const data = await _impToutesPages(()=>{
+      let q = SB.from('gp_ventes_lignes')
+        .select('formule_nom,quantite,gp_ventes!inner(point_vente,date,admin_id)')
+        .eq('admin_id',GP_ADMIN_ID)
+        .eq('type_produit','formule')
+        .gte('gp_ventes.date', il_y_a_30j);
+      if(GP_POINT_VENTE) q = q.eq('gp_ventes.point_vente', GP_POINT_VENTE);
+      return q;
+    });
     const agg = {};
     (data||[]).forEach(l=>{
       if(!l.formule_nom) return;
@@ -2490,12 +2492,15 @@ async function renderDep(){
     filtPdvEl.innerHTML='<option value="">Tous les PDV</option>'+noms.map(n=>`<option value="${n}">${n}</option>`).join('');
   }
   const filtPdv = (GP_ROLE==='admin') ? (filtPdvEl?.value||'') : '';
-  let q=SB.from('gp_depenses').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false}).limit(1000);
-  if(GP_ROLE!=='admin') q=q.eq('point_vente', GP_POINT_VENTE||'Production'); // ne voit que SES dépenses
-  else if(filtPdv==='Production') q=q.or('point_vente.is.null,point_vente.eq.Production'); // Production = legacy null inclus
-  else if(filtPdv) q=q.eq('point_vente',filtPdv);
-  if(filtMois)q=q.gte('date',filtMois+'-01').lte('date',finMois(filtMois));
-  const{data}=await q;
+  // Page par page : le total affiché portait sur les 1000 dernières dépenses seulement.
+  const{data}=await _lirePages(()=>{
+    let q=SB.from('gp_depenses').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false});
+    if(GP_ROLE!=='admin') q=q.eq('point_vente', GP_POINT_VENTE||'Production'); // ne voit que SES dépenses
+    else if(filtPdv==='Production') q=q.or('point_vente.is.null,point_vente.eq.Production'); // Production = legacy null inclus
+    else if(filtPdv) q=q.eq('point_vente',filtPdv);
+    if(filtMois)q=q.gte('date',filtMois+'-01').lte('date',finMois(filtMois));
+    return q;
+  },'Dépenses');
   const D=data||[];
   const total=D.reduce((s,d)=>s+Number(d.montant||0),0);
   window._depExport={rows:D, mois:filtMois, pdv:filtPdv, total}; // pour l'export PDF/Excel
@@ -2511,10 +2516,13 @@ async function renderDep(){
   const peutVoirMP = GP_ROLE==='admin' || !GP_POINT_VENTE;
   if(peutVoirMP){
     try{
-      let qa=SB.from('gp_achats_paiements').select('montant,mode_paiement,date_paiement,reference')
-        .eq('admin_id',GP_ADMIN_ID).order('date_paiement',{ascending:false}).limit(100);
-      if(filtMois)qa=qa.gte('date_paiement',filtMois+'-01').lte('date_paiement',finMois(filtMois));
-      const{data:pa}=await qa;
+      // Tous les paiements de la période : le « total payé » portait sur les 100 derniers.
+      const{data:pa}=await _lirePages(()=>{
+        let qa=SB.from('gp_achats_paiements').select('montant,mode_paiement,date_paiement,reference')
+          .eq('admin_id',GP_ADMIN_ID).order('date_paiement',{ascending:false});
+        if(filtMois)qa=qa.gte('date_paiement',filtMois+'-01').lte('date_paiement',finMois(filtMois));
+        return qa;
+      },'Paiements fournisseurs');
       mpRows=pa||[];
     }catch(e){}
   }

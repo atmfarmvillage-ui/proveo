@@ -317,10 +317,15 @@ async function sauverPrixStock(id){
 async function renderMouvements(){
   const filtType=document.getElementById('mp-filtre-type')?.value||'';
   const filtMois=document.getElementById('mp-filtre-mois')?.value||'';
-  let q=SB.from('gp_stock_mp').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false}).limit(100);
-  if(filtType)q=q.eq('type',filtType);
-  if(filtMois)q=q.gte('date',filtMois+'-01').lte('date',filtMoisfinMois(mois));
-  const{data}=await q;
+  // Sans mois : les 100 derniers mouvements. Avec un mois : TOUT le mois, page par page.
+  // (Avant, `filtMoisfinMois(mois)` n'existait pas : le filtre par mois plantait la page.)
+  const construire=()=>{
+    let q=SB.from('gp_stock_mp').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false});
+    if(filtType)q=q.eq('type',filtType);
+    if(filtMois)q=q.gte('date',filtMois+'-01').lte('date',_finMois(filtMois));
+    return q;
+  };
+  const{data}=filtMois ? await _lirePages(construire,'Mouvements de stock MP') : await construire().limit(100);
   const M=data||[];
   document.getElementById('mouvements-liste').innerHTML=M.length?`<table class="tbl"><thead><tr><th>Date</th><th>Type</th><th>Ingrédient</th><th class="num">Qté (kg)</th>${GP_ROLE==='admin'?'<th class="num">Prix/kg</th>':''}<th>Réf/Lot</th><th></th></tr></thead><tbody>
     ${M.map(m=>`<tr>

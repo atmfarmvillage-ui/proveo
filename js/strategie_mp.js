@@ -68,8 +68,10 @@ async function _stratProdMois(mois){
   const debut = mois + '-01';
   const [y,m] = mois.split('-').map(Number);
   const fin = new Date(y, m, 1).toISOString().slice(0,10); // 1er du mois suivant
-  const req = (cols)=> SB.from('gp_lots').select(cols)
-    .eq('admin_id', GP_ADMIN_ID).gte('date', debut).lt('date', fin);
+  // Page par page, au format { data, error } : le repli plus bas reste valable.
+  const req = (cols)=> _impToutesPages(()=>SB.from('gp_lots').select(cols)
+    .eq('admin_id', GP_ADMIN_ID).gte('date', debut).lt('date', fin))
+    .then(d=>({data:d,error:null}), e=>({data:null,error:e}));
   let data = null;
   try{
     const r = await req('formule_nom,qte_produite,cout_total,date');

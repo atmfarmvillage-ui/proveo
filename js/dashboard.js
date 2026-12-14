@@ -17,11 +17,11 @@ async function renderComparatifPDV(){
 
   const safe=async(q)=>{try{return await q;}catch(e){return {data:[]};}};
   const[{data:ventes},{data:depenses},{data:stock},{data:lots},{data:vlignes},{data:salaires}]=await Promise.all([
-    safe(SB.from('gp_ventes').select('point_vente,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin)),
-    safe(SB.from('gp_depenses').select('point_vente,montant').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),
+    _lirePages(()=>SB.from('gp_ventes').select('point_vente,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',debut).lte('date',fin),'Ventes'),
+    _lirePages(()=>SB.from('gp_depenses').select('point_vente,montant').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),'Dépenses'),
     safe(SB.from('gp_stock_produits_pdv').select('pdv_nom,qte_disponible,seuil_critique').eq('admin_id',GP_ADMIN_ID)),
-    safe(SB.from('gp_lots').select('formule_nom,cout_total,nb_sacs,poids_sac,qte_produite').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin)),
-    safe(SB.from('gp_ventes_lignes').select('formule_nom,quantite,gp_ventes!inner(point_vente,date,deleted_at)').eq('admin_id',GP_ADMIN_ID).gte('gp_ventes.date',debut).lte('gp_ventes.date',fin).is('gp_ventes.deleted_at',null)),
+    _lirePages(()=>SB.from('gp_lots').select('formule_nom,cout_total,nb_sacs,poids_sac,qte_produite').eq('admin_id',GP_ADMIN_ID).gte('date',debut).lte('date',fin),'Lots'),
+    _lirePages(()=>SB.from('gp_ventes_lignes').select('formule_nom,quantite,gp_ventes!inner(point_vente,date,deleted_at)').eq('admin_id',GP_ADMIN_ID).gte('gp_ventes.date',debut).lte('gp_ventes.date',fin).is('gp_ventes.deleted_at',null),'Lignes de vente'),
     safe(SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',m)),
   ]);
 
@@ -152,12 +152,12 @@ async function renderDashboard(){
   const[
     r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12
   ]=await Promise.all([
-    safe(SB.from('gp_ventes').select('id,montant_total,montant_paye,statut_paiement,point_vente,date,client_nom,formule_nom,qte_vendue').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mDebut).lte('date',mFin)),
+    _lirePages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,statut_paiement,point_vente,date,client_nom,formule_nom,qte_vendue').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mDebut).lte('date',mFin),'Ventes'),
     safe(SB.from('gp_ventes').select('id,client_id,montant_total,montant_paye,statut_paiement,client_nom,formule_nom,qte_vendue,point_vente,date,recu_imprime,wa_envoye,sms_envoye').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).eq('date',(typeof today==='function'?today():new Date().toISOString().slice(0,10)))),
-    safe(SB.from('gp_depenses').select('montant,date').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin)),
-    safe(SB.from('gp_achats_paiements').select('montant,date_paiement').eq('admin_id',GP_ADMIN_ID).gte('date_paiement',mDebut).lte('date_paiement',mFin)),
+    _lirePages(()=>SB.from('gp_depenses').select('montant,date').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin),'Dépenses'),
+    _lirePages(()=>SB.from('gp_achats_paiements').select('montant,date_paiement').eq('admin_id',GP_ADMIN_ID).gte('date_paiement',mDebut).lte('date_paiement',mFin),'Paiements fournisseurs'),
     safe(SB.from('gp_salaires').select('montant').eq('admin_id',GP_ADMIN_ID).eq('mois',m)),
-    safe(SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,date,formule_nom,ref,espece').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin)),
+    _lirePages(()=>SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,date,formule_nom,ref,espece').eq('admin_id',GP_ADMIN_ID).gte('date',mDebut).lte('date',mFin),'Lots'),
     safe(SB.from('gp_lots').select('qte_produite,nb_sacs,poids_sac,date,formule_nom,ref,espece').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false}).limit(4)),
     (typeof _fetchAllStockMp==='function'?_fetchAllStockMp():Promise.resolve([])).then(d=>({data:d}),()=>({data:[]})),
     // r9 : caisses actives (pour Solde Caisse Total)
