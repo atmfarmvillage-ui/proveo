@@ -6,6 +6,21 @@
 let CONTRAT_ACTIF = null;  // Contrat sélectionné dans le module
 
 // ── HELPERS ───────────────────────────────────────
+// Une lecture ratée LÈVE l'erreur : jamais une paie calculée sur du vide.
+function _luOuErreur(r, quoi){
+  if(r && r.error) throw new Error(quoi + ' illisible ou refusé (' + (r.error.message || r.error) + ')');
+  return r ? r.data : null;
+}
+
+// Le compte de la personne sous contrat. Contrat relié à un membre sans compte :
+// on s'arrête. Sinon le filtre sautait et elle recevait les ventes de TOUT le monde.
+async function _compteDuContrat(c){
+  if(!c.membre_id) return null;
+  const mb = _luOuErreur(await SB.from('gp_membres').select('user_id').eq('id', c.membre_id).maybeSingle(), 'Compte du membre');
+  if(!mb || !mb.user_id) throw new Error('le membre relié à ce contrat n\'a pas de compte Provéo');
+  return mb.user_id;
+}
+
 function _especeDepuisFormule(formuleNom){
   if(!formuleNom) return 'autres';
   const f = (FORMULES_SADARI||[]).find(x=>x.nom===formuleNom);
@@ -202,9 +217,9 @@ async function _commissionsSacs(c, mois, debutCalc, finCalc, userIdTitulaire){
   }
   // Qui a apporté le client — pivot de toute prime d'apport.
   const apporteur = {};
-  if(clientIds.length){
-    const { data: CL } = await SB.from('gp_clients')
-      .select('id,cree_par,enregistre_le').in('id', clientIds);
+  for(let i = 0; i < clientIds.length; i += 150){
+    const CL = _luOuErreur(await SB.from('gp_clients')
+      .select('id,cree_par,enregistre_le').in('id', clientIds.slice(i, i + 150)), 'Clients');
     (CL || []).forEach(x => apporteur[x.id] = x);
   }
 
@@ -301,18 +316,20 @@ async function _commissionsSacs(c, mois, debutCalc, finCalc, userIdTitulaire){
            apports, montantApport, totalApports, totalAliments };
 }
 
+let _DIR_ERREUR = '';
 // Une lecture incomplète ne doit JAMAIS produire une paie : on s'arrête et on le dit.
 async function calculerCommissionsMois(contratId, mois){
   try{ return await _calculerCommissionsMoisBrut(contratId, mois); }
   catch(e){
-    notify('Calcul impossible, ventes illisibles : ' + String(e && e.message || e), 'r');
+    _DIR_ERREUR = String(e && e.message || e);
+    notify('Calcul impossible : ' + _DIR_ERREUR, 'r');
     return null;
   }
 }
 async function _calculerCommissionsMoisBrut(contratId, mois){
   // 1. Charger le contrat
-  const { data: c } = await SB.from('gp_contrats').select('*').eq('id', contratId).maybeSingle();
-  if(!c) return null;
+  const c = _luOuErreur(await SB.from('gp_contrats').select('*').eq('id', contratId).maybeSingle(), 'Contrat');
+  if(!c) throw new Error('contrat introuvable');
 
   const regles = c.regles_commissions || {};
   const tarifs = {
@@ -332,11 +349,7 @@ async function _calculerCommissionsMoisBrut(contratId, mois){
   const finCalc   = c.date_fin && moisFin > c.date_fin ? c.date_fin : moisFin;
 
   // 2b. Récupérer le user_id du directeur via le membre lié au contrat (attribution)
-  let userIdDirecteur = null;
-  if(c.membre_id){
-    const { data: mb } = await SB.from('gp_membres').select('user_id').eq('id', c.membre_id).maybeSingle();
-    userIdDirecteur = mb?.user_id || null;
-  }
+  const userIdDirecteur = await _compteDuContrat(c);
 
   // 2c. MODÈLE « SACS » (contrats commerciaux 2026) — barème au sac converti en
   //     F/tonne, phases, détail/gros, cycle de vie du client. On ne dérive que
@@ -441,10 +454,10 @@ async function _calculerCommissionsMoisBrut(contratId, mois){
     joursAttendus = _joursOuvresEntre(debutCalc, finReports, c.exempt_dimanche !== false);
 
     if(joursAttendus.length){
-      const { data: R } = await SB.from('gp_rapports_quotidiens')
+      const R = _luOuErreur(await SB.from('gp_rapports_quotidiens')
         .select('date_rapport')
         .eq('contrat_id', contratId)
-        .in('date_rapport', joursAttendus);
+        .in('date_rapport', joursAttendus), 'Rapports quotidiens');
       const datesSoumises = new Set((R||[]).map(r=>r.date_rapport));
       nbRapportsManques = joursAttendus.filter(d=>!datesSoumises.has(d)).length;
     }
@@ -578,7 +591,11 @@ async function renderDirecteur(){
   _dirRemplirSelecteur();
   const mois = document.getElementById('dir-mois')?.value || thisMonth();
   const calc = await calculerCommissionsMois(c.id, mois);
-  if(!calc) return;
+  if(!calc){
+    // Ne pas laisser à l'écran les chiffres de la personne ou du mois d'avant.
+    document.getElementById('dir-content').innerHTML = `<div class="card"><div style="padding:14px;color:var(--red);font-size:13px"><b>Paie non calculée.</b> ${_DIR_ERREUR.replace(/</g,'&lt;')}</div></div>`;
+    return;
+  }
 
   const isAdminOrDaf = GP_ROLE === 'admin' || GP_ROLE === 'daf';
 
@@ -671,8 +688,9 @@ async function renderDirecteur(){
         (salaire base) + <strong style="color:var(--gold)">${fmt(calc.totalCommissionsAliments)} F</strong>
         (commissions aliments)
         ${calc.totalCommissionsFerme>0?` + <strong style="color:var(--gold)">${fmt(calc.totalCommissionsFerme)} F</strong> (commissions ferme)`:''}
+        ${calc.sacs?.totalApports>0?` + <strong style="color:var(--gold)">${fmt(calc.sacs.totalApports)} F</strong> (primes d'apport)`:''}
         ${calc.rapports.penalite_totale>0?` − <strong style="color:var(--red)">${fmt(calc.rapports.penalite_totale)} F</strong> (pénalités)`:''}
-        = Net pré-calculé <strong style="color:var(--green)">${fmt(Number(c.salaire_base)+calc.totalCommissionsAliments+calc.totalCommissionsFerme-calc.rapports.penalite_totale)} F</strong>
+        = Net pré-calculé <strong style="color:var(--green)">${fmt(Number(c.salaire_base)+calc.totalCommissionsAliments+calc.totalCommissionsFerme+(calc.sacs?.totalApports||0)-calc.rapports.penalite_totale)} F</strong>
       </div>
       <button class="btn btn-g" style="width:100%;justify-content:center" onclick="ouvrirGenererSalaire('${c.id}','${mois}')">
         💰 Générer le salaire de ${_moisLabel(mois)}
@@ -700,11 +718,7 @@ async function _renderObjectifs(c, mois){
   if(!obj.length) return '';
 
   // Récupérer le user_id du membre lié au contrat pour filtrer les ventes
-  let userIdDir = null;
-  if(c.membre_id){
-    const { data: mb } = await SB.from('gp_membres').select('user_id').eq('id', c.membre_id).maybeSingle();
-    userIdDir = mb?.user_id || null;
-  }
+  const userIdDir = await _compteDuContrat(c);
 
   const cards = await Promise.all(obj.map(async o => {
     let realise = 0;
@@ -747,8 +761,8 @@ async function _renderObjectifs(c, mois){
                               .reduce((s,l)=>s+Number(l.quantite||0), 0);
       }
       // Source 2 : saisies manuelles dans les salaires (rétrocompat)
-      const { data: S } = await SB.from('gp_salaires').select('detail_calcul')
-        .eq('contrat_id', c.id).eq('mois', mois);
+      const S = _luOuErreur(await SB.from('gp_salaires').select('detail_calcul')
+        .eq('contrat_id', c.id).eq('mois', mois), 'Salaires');
       const lapinsManuel = (S||[]).reduce((s,x)=>s+Number(x.detail_calcul?.lapins_vivants||0),0);
       realise = lapinsVentes + lapinsManuel;
       pct = Math.min(100, Math.round(realise / o.cible * 100));
@@ -856,21 +870,33 @@ async function _renderHistoSalairesDirecteur(c){
 // ══════════════════════════════════════════════════
 // GÉNÉRATION DU SALAIRE
 // ══════════════════════════════════════════════════
+// Le salaire déjà enregistré pour ce contrat et ce mois, ou null.
+async function _gsSalaireExistant(contratId, mois){
+  const L = _luOuErreur(await SB.from('gp_salaires').select('id,montant,nom_prenom,paye,depense_id')
+    .eq('admin_id', GP_ADMIN_ID).eq('contrat_id', contratId).eq('mois', mois), 'Salaires') || [];
+  if(L.length > 1) throw new Error(`${L.length} salaires existent déjà pour ce mois : supprime d'abord le doublon dans la page Salaires.`);
+  if(L[0] && L[0].depense_id) throw new Error('Ce salaire a été payé avec le bouton « Payer » de la page Salaires : il ne se remplace pas ici, sa dépense et sa sortie de caisse resteraient fausses.');
+  return L[0] || null;
+}
+
 async function ouvrirGenererSalaire(contratId, mois){
   const calc = await calculerCommissionsMois(contratId, mois);
   if(!calc) return;
   const c = calc.contrat;
 
-  // Vérifier qu'un salaire n'existe pas déjà
-  const { data: existe } = await SB.from('gp_salaires')
-    .select('id').eq('contrat_id', contratId).eq('mois', mois).maybeSingle();
-  if(existe){
-    if(!confirm(`Un salaire existe déjà pour ${_moisLabel(mois)}.\n\nVoulez-vous le remplacer ?`)) return;
-    await SB.from('gp_salaires').delete().eq('id', existe.id);
-  }
+  // Un salaire existe déjà ? On prévient, mais on n'y touche PAS ici : il reste
+  // en place tant que le nouveau n'est pas confirmé.
+  let existe = null;
+  try{ existe = await _gsSalaireExistant(contratId, mois); }
+  catch(e){ const m = String(e && e.message || e); notify(m, 'r'); try{ alert('⚠️ ' + m); }catch(_){} return; }
+  if(existe && !confirm(`Un salaire de ${fmt(existe.montant)} F existe déjà pour ${_moisLabel(mois)}.\n\nPréparer un remplacement ? L'ancien reste en place tant que tu n'as pas confirmé.`)) return;
+
+  // Champs remis à zéro : sinon la prime ou l'avance de la personne d'avant restait.
+  ['gs-primes','gs-avances','gs-note'].forEach(i => { document.getElementById(i).value = ''; });
+  document.getElementById('gs-err').textContent = '';
 
   // Stocker pour le modal
-  window._GEN_SALAIRE = { calc, mois };
+  window._GEN_SALAIRE = { calc, mois, existait: !!existe };
   document.getElementById('gs-titre').textContent = `Générer le salaire — ${_moisLabel(mois)}`;
   document.getElementById('gs-nom').textContent = c.nom_complet;
   document.getElementById('gs-base').textContent = fmt(c.salaire_base) + ' F';
@@ -888,6 +914,9 @@ async function ouvrirGenererSalaire(contratId, mois){
     🥚 Œufs : ${fmt(calc.commissions.oeuf)} F (${calc.unitesFerme.oeuf} u)<br>
     🐔 Poulets : ${fmt(calc.commissions.poulet)} F (${calc.unitesFerme.poulet} u)<br>
     📦 Autres : ${fmt(calc.commissions.autreFerme)} F (${calc.unitesFerme.autreFerme} u)` : '';
+  const apport = calc.sacs?.totalApports || 0;
+  document.getElementById('gs-apport-wrap').style.display = apport>0 ? 'flex' : 'none';
+  document.getElementById('gs-apport').textContent = `${fmt(apport)} F (${calc.sacs?.apports?.length || 0} client(s))`;
   document.getElementById('gs-penalite').textContent = `−${fmt(calc.rapports.penalite_totale)} F`;
   document.getElementById('gs-penalite-detail').textContent =
     calc.rapports.obligatoire ? `${calc.rapports.manques} rapport(s) manqué(s) × ${fmt(calc.rapports.penalite_unitaire)} F` : 'Non applicable';
@@ -911,7 +940,8 @@ function recalcGenSalaire(){
   const primesManuelles = +document.getElementById('gs-primes').value || 0;
   const avancesManuelles = +document.getElementById('gs-avances').value || 0;
 
-  const totalPrimes = commAliments + commFerme + commLapinsVifs + primesManuelles;
+  const primeApport = data.calc.sacs?.totalApports || 0;   // affichée sur la page, elle manquait au salaire
+  const totalPrimes = commAliments + commFerme + primeApport + commLapinsVifs + primesManuelles;
   const totalAvances = penalite + avancesManuelles;
   const net = base + totalPrimes - totalAvances;
 
@@ -924,24 +954,90 @@ function recalcGenSalaire(){
   window._GEN_SALAIRE.totalPrimes = totalPrimes;
   window._GEN_SALAIRE.totalAvances = totalAvances;
   window._GEN_SALAIRE.net = net;
+  window._GEN_SALAIRE.primeApport = primeApport;
   window._GEN_SALAIRE.nbLapins = nbLapins;
   window._GEN_SALAIRE.commLapinsVifs = commLapinsVifs;
 }
 
+// La caisse qui paie : la plus ancienne caisse physique ACTIVE de la Production.
+// Même règle que les dépenses (caisse_extras.js) : jamais « la première venue ».
+async function _gsCaisseProduction(){
+  const r = await SB.from('gp_caisses').select('id')
+    .eq('admin_id', GP_ADMIN_ID).eq('type', 'physique').eq('actif', true)
+    .or('point_vente.is.null,point_vente.eq.Production')
+    .order('created_at', { ascending: true }).limit(1);
+  const cs = _luOuErreur(r, 'Caisses');
+  if(!cs || !cs.length) throw new Error('aucune caisse physique active à la Production');
+  return cs[0].id;
+}
+
+// UNE sortie de caisse par salaire : on ajuste celle qui existe, on n'en ajoute
+// une que s'il n'y en a pas, et on retire celles qui sont en trop.
+async function _gsReglerCaisse(sorties, caisseId, ligne){
+  if(!sorties.length){
+    _luOuErreur(await SB.from('gp_mouvements_caisse').insert({
+      ...ligne, admin_id: GP_ADMIN_ID, caisse_id: caisseId, type: 'sortie', categorie: 'salaire',
+      enregistre_par: GP_USER.id, enregistre_par_nom: GP_USER.email?.split('@')[0],
+    }), 'Sortie de caisse');
+    return;
+  }
+  const maj = _luOuErreur(await SB.from('gp_mouvements_caisse').update(ligne)
+    .eq('id', sorties[0].id).eq('admin_id', GP_ADMIN_ID).select('id'), 'Sortie de caisse');
+  // Un refus de droits ne rend pas d'erreur : il rend zéro ligne.
+  if(!(maj || []).length) throw new Error('ton compte ne peut pas modifier la sortie de caisse');
+  const enTrop = sorties.slice(1).map(m => m.id);
+  if(enTrop.length){
+    const eff = _luOuErreur(await SB.from('gp_mouvements_caisse').delete()
+      .in('id', enTrop).eq('admin_id', GP_ADMIN_ID).select('id'), 'Sorties en trop');
+    if((eff || []).length !== enTrop.length) throw new Error('une sortie en trop n\'a pas pu être retirée');
+  }
+}
+
+let _gsEnCours = false;   // un double clic ne paie pas deux fois
 async function confirmerGenSalaire(){
+  if(_gsEnCours) return;
+  _gsEnCours = true;
+  try{ await _confirmerGenSalaire(); }
+  catch(e){
+    document.getElementById('gs-err').textContent = 'Rien n\'a été enregistré : ' + String(e && e.message || e);
+  }
+  finally{ _gsEnCours = false; }
+}
+
+async function _confirmerGenSalaire(){
   const data = window._GEN_SALAIRE;
   if(!data) return;
   const c = data.calc.contrat;
   const err = document.getElementById('gs-err');
   err.textContent = '';
+  if(!(data.net > 0)){ err.textContent = 'Le net à payer doit être supérieur à 0 F.'; return; }
 
   const mode = document.getElementById('gs-mode').value;
   const datePaiement = document.getElementById('gs-date').value || today();
+
+  // Tout LIRE avant d'écrire quoi que ce soit.
+  const ancien = await _gsSalaireExistant(c.id, data.mois);
+  if(!!ancien !== !!data.existait) throw new Error('un salaire vient d\'être ajouté ou retiré pour ce mois, rouvre la fenêtre');
+  const caisseId = await _gsCaisseProduction();
+  let sorties = [];
+  if(ancien){
+    sorties = _luOuErreur(await SB.from('gp_mouvements_caisse').select('id,montant,date_mouvement')
+      .eq('admin_id', GP_ADMIN_ID).eq('type', 'sortie').eq('categorie', 'salaire')
+      .eq('description', `Salaire ${ancien.nom_prenom} — ${data.mois} (auto)`)
+      .order('created_at', { ascending: true }), 'Anciennes sorties de caisse') || [];
+    const tot = sorties.reduce((t, m) => t + Number(m.montant || 0), 0);
+    const avant = sorties.length
+      ? `Sortie(s) de caisse trouvée(s) : ${sorties.length}, total ${fmt(tot)} F.`
+      : 'Aucune sortie de caisse trouvée pour ce salaire.';
+    if(!confirm(`Remplacer le salaire de ${_moisLabel(data.mois)} ?\n\nAncien : ${fmt(ancien.montant)} F\nNouveau : ${fmt(data.net)} F\n\n${avant}\nAprès : une seule sortie de ${fmt(data.net)} F.`)) return;
+  }
 
   const detailCalcul = {
     base: Number(c.salaire_base),
     commissions: data.calc.commissions,
     tonnes: data.calc.tonnes,
+    prime_apport: data.primeApport || 0,
+    nb_apports: data.calc.sacs?.apports?.length || 0,
     lapins_vivants: data.nbLapins,
     commission_lapins_vivants: data.commLapinsVifs,
     rapports_manques: data.calc.rapports.manques,
@@ -950,8 +1046,7 @@ async function confirmerGenSalaire(){
     avances_manuelles: +document.getElementById('gs-avances').value || 0,
     note: document.getElementById('gs-note').value.trim() || null,
   };
-
-  const { error } = await SB.from('gp_salaires').insert({
+  const ligne = {
     admin_id: GP_ADMIN_ID,
     contrat_id: c.id,
     nom_prenom: c.nom_complet,
@@ -961,30 +1056,40 @@ async function confirmerGenSalaire(){
     primes: data.totalPrimes,
     avances: data.totalAvances,
     montant: data.net,
+    net_a_payer: data.net,
     mode,
     date_paiement: datePaiement,
     date_embauche: c.date_debut,
     detail_calcul: detailCalcul,
     genere_auto: true,
-  });
-  if(error){ err.textContent = 'Erreur : ' + error.message; return; }
+  };
 
-  // Mouvement caisse auto (comme dans saveSalaire)
-  const { data: caisses } = await SB.from('gp_caisses').select('id')
-    .eq('admin_id', GP_ADMIN_ID).eq('type', 'physique').limit(1);
-  if(caisses?.length){
-    await SB.from('gp_mouvements_caisse').insert({
-      admin_id: GP_ADMIN_ID, caisse_id: caisses[0].id,
-      type: 'sortie', categorie: 'salaire', montant: data.net,
-      date_mouvement: datePaiement,
+  // Remplacer = modifier la ligne en place. L'ancien salaire n'est jamais
+  // supprimé : si l'écriture échoue, il est toujours là, intact.
+  const ecrit = ancien
+    ? await SB.from('gp_salaires').update(ligne).eq('id', ancien.id).eq('admin_id', GP_ADMIN_ID).select('id')
+    : await SB.from('gp_salaires').insert(ligne).select('id');
+  const lignes = _luOuErreur(ecrit, 'Salaire');
+  if(!(lignes || []).length) throw new Error('ton compte n\'a pas le droit d\'enregistrer ce salaire');
+  const salId = lignes[0].id;
+
+  let alerte = '';
+  try{
+    await _gsReglerCaisse(sorties, caisseId, {
+      montant: data.net, date_mouvement: datePaiement,
       description: `Salaire ${c.nom_complet} — ${data.mois} (auto)`,
-      enregistre_par: GP_USER.id,
-      enregistre_par_nom: GP_USER.email?.split('@')[0],
     });
+    // Marqué payé : sinon « Payer », dans Salaires, le sortait une 2e fois de la caisse.
+    const p = _luOuErreur(await SB.from('gp_salaires').update({ paye: true, paye_le: datePaiement })
+      .eq('id', salId).eq('admin_id', GP_ADMIN_ID).select('id'), 'Statut payé');
+    if(!(p || []).length) throw new Error('le salaire n\'a pas pu être marqué payé');
+  }catch(e){
+    alerte = 'Salaire enregistré, mais la caisse est à vérifier : ' + String(e && e.message || e) + '. Ne clique pas sur « Payer » avant d\'avoir regardé la caisse.';
   }
 
-  document.getElementById('modal-gen-salaire').style.display = 'none';
-  notify(`Salaire ${c.nom_complet} généré (${fmt(data.net)} F) ✓`, 'gold');
+  fermerGenSalaire();
+  if(alerte){ notify(alerte, 'r'); try{ alert('⚠️ ' + alerte); }catch(_){} }
+  else notify(`Salaire ${c.nom_complet} ${ancien ? 'remplacé' : 'généré'} (${fmt(data.net)} F) ✓`, 'gold');
   await renderDirecteur();
 }
 
