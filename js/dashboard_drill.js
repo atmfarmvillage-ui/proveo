@@ -302,7 +302,7 @@ async function drillSoldeCaisse(){
 async function drillDetteFournisseurs(){
   if(_drillReserveSiege()) return;
   document.getElementById('kpi-drill-titre').textContent = '🏢 Dette fournisseurs';
-  const {data:A} = await SB.from('gp_achats').select('id,fournisseur_nom,date_commande,ref,montant_total,montant_paye,condition_paiement').eq('admin_id',GP_ADMIN_ID).gt('montant_total',0).order('date_commande',{ascending:false});
+  const {data:A} = await _lirePages(()=>SB.from('gp_achats').select('id,fournisseur_nom,date_commande,ref,montant_total,montant_paye,condition_paiement').eq('admin_id',GP_ADMIN_ID).gt('montant_total',0).order('date_commande',{ascending:false}),'Dette fournisseurs');
   const dettes = (A||[]).filter(a=>Number(a.montant_total||0) > Number(a.montant_paye||0));
   const totalDette = dettes.reduce((s,a)=>s+(Number(a.montant_total||0)-Number(a.montant_paye||0)),0);
   document.getElementById('kpi-drill-summary').innerHTML =
@@ -457,11 +457,14 @@ async function drillEncaisse(){
 // lequel croire. Une seule vérité, deux affichages.
 async function collecterImpayes(toutePeriode){
   const {debut, fin} = _moisRangeCe();
-  let q = SB.from('gp_ventes').select('*')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
-    .in('statut_paiement',['partiel','impaye']).order('date',{ascending:false});
-  if(!toutePeriode) q = q.gte('date',debut).lte('date',fin);
-  const{data:V}=await _drillScopePV(q);
+  // Toutes les ventes non soldées, page par page.
+  const{data:V}=await _lirePages(()=>{
+    let q = SB.from('gp_ventes').select('*')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null)
+      .in('statut_paiement',['partiel','impaye']).order('date',{ascending:false});
+    if(!toutePeriode) q = q.gte('date',debut).lte('date',fin);
+    return _drillScopePV(q);
+  },'Liste des impayés');
   const ventes = (V||[]).map(v=>{
     v._reste = Math.max(0, Number(v.montant_total||0) - Number(v.montant_paye||0));
     return v;
@@ -503,13 +506,15 @@ async function collecterImpayes(toutePeriode){
       const{data:_pv}=await SB.from('gp_points_vente').select('id,nom,type_pdv').eq('admin_id',GP_ADMIN_ID);
       GP_PDV_LIST=_pv||[];
     }
+    const{data:LV}=await _lirePages(()=>{
     let ql=SB.from('gp_livraisons_pdv').select('*').eq('admin_id',GP_ADMIN_ID)
       .in('statut_paiement',['impaye','partiel']);
     // Scope : un PDV réel ne voit que ce QU'IL a livré (sa créance) ; admin/siège = tout.
     if(typeof estCloisonnePDV==='function' && estCloisonnePDV() && typeof GP_POINT_VENTE!=='undefined' && GP_POINT_VENTE){
       ql = ql.eq('pdv_source_nom', GP_POINT_VENTE);
     }
-    const{data:LV}=await ql;
+    return ql;
+    },'Livraisons impayées');
     (LV||[]).forEach(l=>{
       if(l.type_relation!=='vente_gros') return;
       if(typeof _livInterne==='function' && _livInterne(l)) return;

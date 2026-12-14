@@ -23,7 +23,7 @@ async function renderAlertes(){
     safe(SB.from('gp_livraisons_pdv').select('*').eq('admin_id',GP_ADMIN_ID).eq('statut','envoye')),
     safe(SB.from('gp_stock_veto').select('*').eq('admin_id',GP_ADMIN_ID).gt('qte',0)),
     safe(SB.from('gp_stock_produits_pdv').select('*').eq('admin_id',GP_ADMIN_ID)),
-    safe(SB.from('gp_ventes').select('client_id,client_nom,point_vente,montant_total,montant_paye,date').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).in('statut_paiement',['impaye','partiel'])),
+    _lirePages(()=>SB.from('gp_ventes').select('client_id,client_nom,point_vente,montant_total,montant_paye,date').eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).in('statut_paiement',['impaye','partiel']),'Alertes impayés'),
     estCentral ? (typeof _fetchAllStockMp==='function'?_fetchAllStockMp():Promise.resolve([])).then(d=>({data:d}),()=>({data:[]})) : Promise.resolve({data:[]}),
   ]);
 

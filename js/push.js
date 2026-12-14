@@ -267,8 +267,10 @@ async function verifierAlerteStockMP(ingredientId){
   if(_alerteStockLast[ingredientId] && now - _alerteStockLast[ingredientId] < 4*3600*1000) return;
   try{
     // Récupérer tous les mouvements de ce MP pour calculer le niveau actuel
-    const{data:mvts}=await SB.from('gp_stock_mp').select('quantite,type')
-      .eq('admin_id',GP_ADMIN_ID).eq('ingredient_id',ingredientId);
+    // TOUS les mouvements, page par page : coupé à 1000, le niveau était faux
+    // et l'équipe recevait une alerte pour rien (ou n'en recevait pas). Erreur → pas d'alerte.
+    const mvts=await _impToutesPages(()=>SB.from('gp_stock_mp').select('quantite,type')
+      .eq('admin_id',GP_ADMIN_ID).eq('ingredient_id',ingredientId));
     if(!mvts || !mvts.length) return;
     const niveau = mvts.reduce((s,m)=>{
       const q = Number(m.quantite||0);

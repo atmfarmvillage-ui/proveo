@@ -893,9 +893,12 @@ function afficherBoutonImpressionLot(formuleNom, numLot, qteProduite, dateLot){
 }
 async function renderLots(){
   const filtMois=document.getElementById('lot-filtre-mois')?.value||thisMonth();
-  let q=SB.from('gp_lots').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false});
-  if(filtMois)q=q.gte('date',filtMois+'-01').lte('date',_finMois(filtMois));
-  const{data}=await q;
+  // « Cumul total » = tous les lots depuis le début : page par page (plafond de 1000).
+  const{data}=await _lirePages(()=>{
+    let q=SB.from('gp_lots').select('*').eq('admin_id',GP_ADMIN_ID).order('date',{ascending:false});
+    if(filtMois)q=q.gte('date',filtMois+'-01').lte('date',_finMois(filtMois));
+    return q;
+  },'Liste des lots');
   const L=data||[];
   renderBilanProduction(L);
   const total=L.reduce((s,l)=>s+Number(l.qte_produite||0),0);
@@ -941,9 +944,11 @@ function voirCumulLots(){
 // Récupère les lots selon le filtre actuel (mois ou cumul)
 async function _fetchLotsExport(){
   const filtMois = document.getElementById('lot-filtre-mois')?.value || '';
-  let q = SB.from('gp_lots').select('*').eq('admin_id', GP_ADMIN_ID).order('date', {ascending: true});
-  if(filtMois) q = q.gte('date', filtMois+'-01').lte('date', _finMois(filtMois));
-  const {data} = await q;
+  const {data} = await _lirePages(() => {
+    let q = SB.from('gp_lots').select('*').eq('admin_id', GP_ADMIN_ID).order('date', {ascending: true});
+    if(filtMois) q = q.gte('date', filtMois+'-01').lte('date', _finMois(filtMois));
+    return q;
+  }, 'Export des lots');
   return { lots: data||[], periode: filtMois || 'Cumul total' };
 }
 

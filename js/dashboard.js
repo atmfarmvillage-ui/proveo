@@ -165,7 +165,7 @@ async function renderDashboard(){
     // r10 : mouvements caisse (pour calculer le solde réel)
     _fetchAllMvtsCaisse().then(d=>({data:d}),()=>({data:[]})),
     // r11 : achats fournisseurs avec dette résiduelle (pour Dette Fournisseurs)
-    safe(SB.from('gp_achats').select('id,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).gt('montant_total',0)),
+    _lirePages(()=>SB.from('gp_achats').select('id,montant_total,montant_paye').eq('admin_id',GP_ADMIN_ID).gt('montant_total',0),'Dette fournisseurs'),  // tous les achats : page par page
     // r12 : livraisons inter-PDV du mois (ventes en gros) — pour le CA "ventes en gros" par PDV source
     safe(SB.from('gp_livraisons_pdv').select('montant_total,montant_paye,pdv_source_nom,pdv_dest_nom,date_livraison').eq('admin_id',GP_ADMIN_ID).gte('date_livraison',mDebut).lte('date_livraison',mFin)),
   ]);

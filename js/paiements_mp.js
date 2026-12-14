@@ -11,16 +11,19 @@ async function renderPaiementsMP(){
   const canPay = (typeof peutPayerMP==='function') ? await peutPayerMP() : true;
   const noteEl = document.getElementById('pmt-restrict-note');
   if(noteEl) noteEl.style.display = canPay ? 'none' : 'block';
-  const{data:achats}=await SB.from('gp_achats').select('*')
-    .eq('admin_id',GP_ADMIN_ID)
-    .gt('montant_total', 0)  // Tous les achats avec un montant
-    .order('date_commande',{ascending:false});
-  const{data:paiements}=await SB.from('gp_achats_paiements').select('*')
-    .eq('admin_id',GP_ADMIN_ID).order('date_paiement',{ascending:false});
-  // Lignes (détail des MP achetées) — groupées par achat pour l'affichage
-  const{data:lignes}=await SB.from('gp_achats_lignes')
-    .select('achat_id,ingredient_nom,qte_commandee,prix_unitaire,montant_ligne')
-    .eq('admin_id',GP_ADMIN_ID);
+  // Tout l'historique, page par page : la dette fournisseurs se calcule sur TOUS les achats.
+  const[{data:achats},{data:paiements},{data:lignes}]=await Promise.all([
+    _lirePages(()=>SB.from('gp_achats').select('*')
+      .eq('admin_id',GP_ADMIN_ID)
+      .gt('montant_total', 0)  // Tous les achats avec un montant
+      .order('date_commande',{ascending:false}),'Achats'),
+    _lirePages(()=>SB.from('gp_achats_paiements').select('*')
+      .eq('admin_id',GP_ADMIN_ID).order('date_paiement',{ascending:false}),'Paiements fournisseurs'),
+    // Lignes (détail des MP achetées) — groupées par achat pour l'affichage
+    _lirePages(()=>SB.from('gp_achats_lignes')
+      .select('achat_id,ingredient_nom,qte_commandee,prix_unitaire,montant_ligne')
+      .eq('admin_id',GP_ADMIN_ID),'Lignes d\'achat'),
+  ]);
   const lignesParAchat={};
   (lignes||[]).forEach(l=>{(lignesParAchat[l.achat_id]=lignesParAchat[l.achat_id]||[]).push(l);});
   const A=achats||[];const P=paiements||[];

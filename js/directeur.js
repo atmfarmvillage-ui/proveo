@@ -159,20 +159,18 @@ async function _commissionsSacs(c, mois, debutCalc, finCalc, userIdTitulaire){
   const phase = moisContrat <= ph1 ? 1 : 2;
 
   // ── Ventes du mois ──────────────────────────────────────────────────────
-  const { data: ventes } = await SB.from('gp_ventes')
+  // Tout, page par page, et une erreur LEVÉE : une paie calculée sur une
+  // lecture coupée serait fausse sans que personne le voie.
+  const ventes = await _impToutesPages(() => SB.from('gp_ventes')
     .select('id,date,statut_paiement,saisi_par,client_id')
     .eq('admin_id', GP_ADMIN_ID).is('deleted_at', null)
-    .gte('date', debutCalc).lte('date', finCalc);
-  const vParId = {}; (ventes || []).forEach(v => vParId[v.id] = v);
-  const venteIds = (ventes || []).map(v => v.id);
+    .gte('date', debutCalc).lte('date', finCalc));
+  const vParId = {}; ventes.forEach(v => vParId[v.id] = v);
+  const venteIds = ventes.map(v => v.id);
 
-  let lignes = [];
-  if(venteIds.length){
-    const { data: L } = await SB.from('gp_ventes_lignes')
-      .select('vente_id,formule_nom,quantite,type_produit,sous_type,type_prix')
-      .in('vente_id', venteIds);
-    lignes = L || [];
-  }
+  const lignes = venteIds.length
+    ? await lignesDesVentes(venteIds, 'vente_id,formule_nom,quantite,type_produit,sous_type,type_prix')
+    : [];
 
   // ── Histoire de chaque client concerné ───────────────────────────────────
   // On a besoin, pour CHAQUE client touché ce mois-ci, de sa première vente
@@ -182,11 +180,16 @@ async function _commissionsSacs(c, mois, debutCalc, finCalc, userIdTitulaire){
   const clientIds = [...new Set((ventes || []).map(v => v.client_id).filter(Boolean))];
   const histo = {};
   if(clientIds.length){
-    const { data: H } = await SB.from('gp_ventes')
-      .select('client_id,date,statut_paiement')
-      .eq('admin_id', GP_ADMIN_ID).is('deleted_at', null)
-      .in('client_id', clientIds);
-    (H || []).forEach(v => {
+    // Tout l'historique de ces clients : il dépasse vite 1000 ventes.
+    const H = [];
+    for(let i = 0; i < clientIds.length; i += 150){
+      const paquet = clientIds.slice(i, i + 150);
+      H.push(...await _impToutesPages(() => SB.from('gp_ventes')
+        .select('client_id,date,statut_paiement')
+        .eq('admin_id', GP_ADMIN_ID).is('deleted_at', null)
+        .in('client_id', paquet)));
+    }
+    H.forEach(v => {
       const h = histo[v.client_id] || (histo[v.client_id] = { premierePayee: null, payees: [] });
       if(!_estPaye(v.statut_paiement)) return;
       if(!h.premierePayee || v.date < h.premierePayee) h.premierePayee = v.date;
@@ -298,7 +301,15 @@ async function _commissionsSacs(c, mois, debutCalc, finCalc, userIdTitulaire){
            apports, montantApport, totalApports, totalAliments };
 }
 
+// Une lecture incomplète ne doit JAMAIS produire une paie : on s'arrête et on le dit.
 async function calculerCommissionsMois(contratId, mois){
+  try{ return await _calculerCommissionsMoisBrut(contratId, mois); }
+  catch(e){
+    notify('Calcul impossible, ventes illisibles : ' + String(e && e.message || e), 'r');
+    return null;
+  }
+}
+async function _calculerCommissionsMoisBrut(contratId, mois){
   // 1. Charger le contrat
   const { data: c } = await SB.from('gp_contrats').select('*').eq('id', contratId).maybeSingle();
   if(!c) return null;
@@ -369,22 +380,20 @@ async function calculerCommissionsMois(contratId, mois){
   }
 
   // 3. Charger les ventes du mois (filtrées par saisi_par si membre lié)
-  let qV = SB.from('gp_ventes')
-    .select('id,date,statut_paiement,saisi_par')
-    .eq('admin_id', GP_ADMIN_ID).is('deleted_at',null)
-    .gte('date', debutCalc).lte('date', finCalc);
-  if(userIdDirecteur) qV = qV.eq('saisi_par', userIdDirecteur);
-  const { data: ventes } = await qV;
-  const venteIds = (ventes||[]).map(v=>v.id);
+  const ventes = await _impToutesPages(() => {
+    let qV = SB.from('gp_ventes')
+      .select('id,date,statut_paiement,saisi_par')
+      .eq('admin_id', GP_ADMIN_ID).is('deleted_at',null)
+      .gte('date', debutCalc).lte('date', finCalc);
+    if(userIdDirecteur) qV = qV.eq('saisi_par', userIdDirecteur);
+    return qV;
+  });
+  const venteIds = ventes.map(v=>v.id);
 
-  // 4. Charger les lignes correspondantes
-  let lignes = [];
-  if(venteIds.length){
-    const { data: L } = await SB.from('gp_ventes_lignes')
-      .select('formule_nom,quantite,vente_id,type_produit,sous_type')
-      .in('vente_id', venteIds);
-    lignes = L || [];
-  }
+  // 4. Charger les lignes correspondantes (toutes, par paquets)
+  const lignes = venteIds.length
+    ? await lignesDesVentes(venteIds, 'formule_nom,quantite,vente_id,type_produit,sous_type')
+    : [];
 
   // 5. Agréger : kg pour les aliments (formules + MP), unités pour les produits ferme
   const kgParGroupe = { lapin: 0, autres: 0, poisson: 0 };
@@ -592,7 +601,9 @@ async function renderDirecteur(){
     </div>`;
 
   // Objectifs
-  const objectifsHtml = await _renderObjectifs(c, mois);
+  // Une lecture coupée : on montre la raison au lieu d'un objectif faux.
+  const objectifsHtml = await _renderObjectifs(c, mois).catch(e =>
+    `<div class="card"><div style="padding:12px;color:var(--red);font-size:12px">Objectifs illisibles, lecture incomplète : ${String(e && e.message || e)}</div></div>`);
 
   // Détail commissions — Aliments
   const ligneFerme = (icone, label, qte, tarif, comm) => qte>0 || tarif>0 ? `
@@ -703,33 +714,36 @@ async function _renderObjectifs(c, mois){
     if(o.type === 'ventes_kg_espece'){
       // Total kg vendus depuis date_debut jusqu'à la deadline (ou aujourd'hui)
       const fin = o.deadline && o.deadline < today() ? o.deadline : today();
-      let qV = SB.from('gp_ventes').select('id')
-        .eq('admin_id', GP_ADMIN_ID).is('deleted_at',null)
-        .gte('date', c.date_debut).lte('date', fin);
-      if(userIdDir) qV = qV.eq('saisi_par', userIdDir);
-      const { data: V } = await qV;
-      const ids = (V||[]).map(v=>v.id);
+      // Depuis le début du contrat : des milliers de ventes, donc tout page par page.
+      const V = await _impToutesPages(() => {
+        let qV = SB.from('gp_ventes').select('id')
+          .eq('admin_id', GP_ADMIN_ID).is('deleted_at',null)
+          .gte('date', c.date_debut).lte('date', fin);
+        if(userIdDir) qV = qV.eq('saisi_par', userIdDir);
+        return qV;
+      });
+      const ids = V.map(v=>v.id);
       if(ids.length){
-        const { data: L } = await SB.from('gp_ventes_lignes')
-          .select('formule_nom,quantite,type_produit').in('vente_id', ids);
-        realise = (L||[]).filter(l => l.type_produit !== 'ferme' && l.type_produit !== 'mp' && _especeDepuisFormule(l.formule_nom) === o.espece)
+        const L = await lignesDesVentes(ids, 'formule_nom,quantite,type_produit');
+        realise = L.filter(l => l.type_produit !== 'ferme' && l.type_produit !== 'mp' && _especeDepuisFormule(l.formule_nom) === o.espece)
                          .reduce((s,l)=>s+Number(l.quantite||0), 0);
       }
       pct = Math.min(100, Math.round(realise / o.cible * 100));
       detail = `${fmtKg(realise/1000)} t / ${fmtKg(o.cible/1000)} t`;
     } else if(o.type === 'lapins_vivants_mois'){
       // Source 1 : ventes ferme sous_type='lapin_vivant' du mois
-      let qV = SB.from('gp_ventes').select('id')
-        .eq('admin_id', GP_ADMIN_ID).is('deleted_at',null)
-        .gte('date', mois+'-01').lte('date', finMois(mois));
-      if(userIdDir) qV = qV.eq('saisi_par', userIdDir);
-      const { data: V } = await qV;
-      const ids = (V||[]).map(v=>v.id);
+      const V = await _impToutesPages(() => {
+        let qV = SB.from('gp_ventes').select('id')
+          .eq('admin_id', GP_ADMIN_ID).is('deleted_at',null)
+          .gte('date', mois+'-01').lte('date', finMois(mois));
+        if(userIdDir) qV = qV.eq('saisi_par', userIdDir);
+        return qV;
+      });
+      const ids = V.map(v=>v.id);
       let lapinsVentes = 0;
       if(ids.length){
-        const { data: L } = await SB.from('gp_ventes_lignes')
-          .select('quantite,sous_type,type_produit').in('vente_id', ids);
-        lapinsVentes = (L||[]).filter(l => l.type_produit==='ferme' && l.sous_type==='lapin_vivant')
+        const L = await lignesDesVentes(ids, 'quantite,sous_type,type_produit');
+        lapinsVentes = L.filter(l => l.type_produit==='ferme' && l.sous_type==='lapin_vivant')
                               .reduce((s,l)=>s+Number(l.quantite||0), 0);
       }
       // Source 2 : saisies manuelles dans les salaires (rétrocompat)

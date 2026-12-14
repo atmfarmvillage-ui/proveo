@@ -17,6 +17,17 @@ async function lignesDesVentes(ids, colonnes){
   return R.flat();
 }
 
+// Une lecture COMPLÈTE, page par page, au format { data, error } des appels
+// directs. Un échec n'est jamais muet : message rouge, et data = null.
+// `construire` refabrique la requête à chaque page (un constructeur ne se rejoue pas).
+async function _lirePages(construire, quoi){
+  try{ return { data: await _impToutesPages(construire), error: null }; }
+  catch(e){
+    if(typeof notify==='function') notify((quoi||'Lecture')+' incomplète : '+String(e&&e.message||e),'r');
+    return { data: null, error: e };
+  }
+}
+
 // Sépare le CA d'une liste de ventes entre provenderie (formules + MP) et ferme (lapin/œuf/poulet).
 // Retourne deux maps { venteId => montant } : provenderie + ferme.
 // Pour les ventes anciennes sans lignes ferme, tout va dans provenderie automatiquement.
