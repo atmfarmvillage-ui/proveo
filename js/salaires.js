@@ -4,8 +4,8 @@
 
 async function renderSalaires(){
   const mois=document.getElementById('sal-mois')?.value||thisMonth();
-  const{data}=await SB.from('gp_salaires').select('*')
-    .eq('admin_id',GP_ADMIN_ID).order('mois',{ascending:false}).order('nom_prenom');
+  const{data}=await _lirePages(()=>SB.from('gp_salaires').select('*')
+    .eq('admin_id',GP_ADMIN_ID).order('mois',{ascending:false}).order('nom_prenom'),'Salaires');
   const S=data||[];
   const duMois=S.filter(s=>s.mois===mois);
   const totalMois=duMois.reduce((s,x)=>s+Number(x.montant||0),0);

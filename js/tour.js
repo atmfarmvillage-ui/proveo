@@ -311,10 +311,11 @@ function _tourUuid(){
 }
 
 async function _tourCharger(){
-  const { data, error } = await SB.from('gp_tour_visites').select('*')
+  // Page par page : avec `.limit(1000)` du plus ancien au plus récent, les
+  // NOUVELLES visites disparaissaient les premières.
+  const data = await _impToutesPages(() => SB.from('gp_tour_visites').select('*')
     .eq('admin_id', GP_ADMIN_ID).is('deleted_at', null)
-    .order('date_prevue', { ascending: true }).limit(1000);
-  if(error) throw error;
+    .order('date_prevue', { ascending: true }));
   TOUR_VISITES = data || [];
   await _tourChargerVentes();
 }

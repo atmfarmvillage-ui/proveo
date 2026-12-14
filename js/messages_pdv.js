@@ -181,14 +181,22 @@ async function preparerMessagesEnvoi(typeHebdo, typeMensuel){
   // Charger données classement
   const now=new Date();
   const mois=now.toISOString().slice(0,7);
-  const[{data:V},{data:VL},{data:PDVs}]=await Promise.all([
-    SB.from('gp_ventes').select('id,montant_total,montant_paye,point_vente,client_nom,formule_nom')
-      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',_finMois(mois)),
-    SB.from('gp_ventes_lignes').select('formule_nom,quantite,vente_id')
-      .eq('admin_id',GP_ADMIN_ID),
-    SB.from('gp_points_vente').select('nom,whatsapp,telephone,responsable')
-      .eq('admin_id',GP_ADMIN_ID)
-  ]);
+  // Les ventes du mois puis LEURS lignes, tout lu page par page. Avant, les lignes
+  // étaient les 1000 premières depuis le début : les kilos du mois étaient faux.
+  // Un message envoyé aux PDV avec de faux chiffres est pire que pas de message.
+  let V, VL, PDVs;
+  try{
+    [V,{data:PDVs}]=await Promise.all([
+      _impToutesPages(()=>SB.from('gp_ventes').select('id,montant_total,montant_paye,point_vente,client_nom,formule_nom')
+        .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).gte('date',mois+'-01').lte('date',_finMois(mois))),
+      SB.from('gp_points_vente').select('nom,whatsapp,telephone,responsable')
+        .eq('admin_id',GP_ADMIN_ID)
+    ]);
+    VL=await lignesDesVentes(V.map(v=>v.id),'formule_nom,quantite,vente_id');
+  }catch(e){
+    notify('Messages non préparés, ventes du mois illisibles : '+String(e&&e.message||e),'r');
+    return;
+  }
 
   if(!(PDVs||[]).length)return;
 
@@ -262,8 +270,9 @@ function calculerStatsPDV(ventes, lignes, pdvs){
     if(v.client_nom)stats[p].clients[v.client_nom]=(stats[p].clients[v.client_nom]||0)+1;
   });
 
+  const parId={}; ventes.forEach(v=>{ parId[v.id]=v; });
   lignes.forEach(l=>{
-    const v=ventes.find(x=>x.id===l.vente_id);
+    const v=parId[l.vente_id];
     if(!v)return;
     const p=v.point_vente||'Siège';
     if(!stats[p])return;

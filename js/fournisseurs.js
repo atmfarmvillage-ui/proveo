@@ -43,8 +43,8 @@ function condLabel(c){
 }
 
 async function loadStatsFourn(id){
-  const{data:achats}=await SB.from('gp_achats').select('montant_total,montant_paye')
-    .eq('admin_id',GP_ADMIN_ID).eq('fournisseur_id',id).eq('statut','valide_daf');
+  const{data:achats}=await _lirePages(()=>SB.from('gp_achats').select('montant_total,montant_paye')
+    .eq('admin_id',GP_ADMIN_ID).eq('fournisseur_id',id).eq('statut','valide_daf'),'Achats du fournisseur');
   if(!achats)return;
   const total=achats.reduce((s,a)=>s+Number(a.montant_total||0),0);
   const paye=achats.reduce((s,a)=>s+Number(a.montant_paye||0),0);
@@ -57,8 +57,8 @@ async function loadStatsFourn(id){
 }
 
 async function loadFournisseurStats(){
-  const{data:achats}=await SB.from('gp_achats').select('montant_total,montant_paye')
-    .eq('admin_id',GP_ADMIN_ID).eq('statut','valide_daf');
+  const{data:achats}=await _lirePages(()=>SB.from('gp_achats').select('montant_total,montant_paye')
+    .eq('admin_id',GP_ADMIN_ID).eq('statut','valide_daf'),'Total des achats');
   if(!achats)return;
   const total=achats.reduce((s,a)=>s+Number(a.montant_total||0),0);
   const du=achats.reduce((s,a)=>s+(Number(a.montant_total||0)-Number(a.montant_paye||0)),0);
@@ -167,9 +167,9 @@ async function populateFournisseurSelect(){
 
 // ── BILAN FOURNISSEUR ─────────────────────────────
 async function ouvrirBilanFourn(id,nom){
-  const{data:achats}=await SB.from('gp_achats').select('*')
+  const{data:achats}=await _lirePages(()=>SB.from('gp_achats').select('*')
     .eq('admin_id',GP_ADMIN_ID).eq('fournisseur_id',id)
-    .order('date_commande',{ascending:false});
+    .order('date_commande',{ascending:false}),'Bilan du fournisseur');
   const A=achats||[];
   const total=A.reduce((s,a)=>s+Number(a.montant_total||0),0);
   const paye=A.reduce((s,a)=>s+Number(a.montant_paye||0),0);
@@ -211,9 +211,10 @@ function statutBadge(s){
 
 async function ouvrirPaiementFourn(fournId,fournNom,resteTotal){
   // Trouver la commande impayée
-  const{data}=await SB.from('gp_achats').select('id,ref,montant_total,montant_paye')
+  const{data,error}=await _lirePages(()=>SB.from('gp_achats').select('id,ref,montant_total,montant_paye')
     .eq('admin_id',GP_ADMIN_ID).eq('fournisseur_id',fournId)
-    .neq('statut','annule').order('date_commande',{ascending:false});
+    .neq('statut','annule').order('date_commande',{ascending:false}),'Commandes du fournisseur');
+  if(error) return;
   const impayees=(data||[]).filter(a=>Number(a.montant_total||0)>Number(a.montant_paye||0));
   if(!impayees.length){notify('Aucune commande impayée','gold');return;}
 

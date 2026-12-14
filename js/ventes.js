@@ -2355,15 +2355,10 @@ async function _vtMargePeriode(ventes){
   if(typeof margeLignesVente !== 'function') return null;
   const ids = (ventes || []).map(v => v.id).filter(Boolean);
   if(!ids.length) return null;
-  const lignes = [];
-  try{
-    for(let i = 0; i < ids.length; i += 200){
-      const { data } = await SB.from('gp_ventes_lignes')
-        .select('formule_nom,quantite,montant_ligne,type_produit,ingredient_id')
-        .in('vente_id', ids.slice(i, i + 200));
-      if(data) lignes.push(...data);
-    }
-  }catch(e){ return null; }
+  let lignes;
+  // Une lecture ratée donnait une marge calculée sur une partie des lignes : plutôt rien.
+  try{ lignes = await lignesDesVentes(ids, 'formule_nom,quantite,montant_ligne,type_produit,ingredient_id'); }
+  catch(e){ return null; }
   return margeLignesVente(lignes);
 }
 
@@ -2385,15 +2380,18 @@ async function renderVentes(){
     vtPdvEl.innerHTML='<option value="">Tous les PDV</option>'+noms.map(n=>`<option value="${n}">${n}</option>`).join('');
   }
   const vtFiltPdv=(GP_ROLE==='admin')?(vtPdvEl?.value||''):'';
+  // Page par page : « cette année » dépasse 1000 ventes, et `.limit(2000)` ne passait pas le plafond.
+  const{data}=await _lirePages(()=>{
   let q=SB.from('gp_ventes').select('*').eq('admin_id',GP_ADMIN_ID)
     .is('deleted_at', null)  // exclure les ventes en corbeille
     .gte('date',r.from).lte('date',r.to)
-    .order('date',{ascending:false}).order('created_at',{ascending:false}).limit(2000);
+    .order('date',{ascending:false}).order('created_at',{ascending:false});
   if(typeof scopeQueryPDV==='function') q=scopeQueryPDV(q); // chaque PDV ne voit que ses ventes
   if(vtFiltPdv==='Production') q=q.or('point_vente.is.null,point_vente.eq.Production');
   else if(vtFiltPdv) q=q.eq('point_vente',vtFiltPdv);
   if(filtStatut)q=q.eq('statut_paiement',filtStatut);
-  const{data}=await q;
+  return q;
+  },'Liste des ventes');
   const V=data||[];
   window._ventesExport={rows:V, label:r.label, pdv:vtFiltPdv}; // pour l'export PDF/Excel
   // Totaux de la période

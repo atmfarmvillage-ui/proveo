@@ -979,8 +979,9 @@ async function recrediterAchat(id){
       // Rien ajouté : l'entrée existait déjà.
       let net=null;
       if(nom){
-        const{data:all}=await SB.from('gp_stock_mp').select('type,quantite').eq('admin_id',GP_ADMIN_ID).eq('ingredient_nom',nom);
-        net=(all||[]).reduce((s,x)=>s+(x.type==='entree'?1:-1)*Number(x.quantite||0),0);
+        let all=null;
+        try{ all=await _impToutesPages(()=>SB.from('gp_stock_mp').select('type,quantite').eq('admin_id',GP_ADMIN_ID).eq('ingredient_nom',nom)); }catch(_){}
+        if(all) net=all.reduce((s,x)=>s+(x.type==='entree'?1:-1)*Number(x.quantite||0),0);
       }
       if(net!=null && net>0.01){
         // Stock présent sous ce libellé → si l'écran affiche 0 pour un libellé proche = DOUBLON de nom.

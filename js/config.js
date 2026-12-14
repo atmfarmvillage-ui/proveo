@@ -162,7 +162,9 @@ async function _fetchAllPages(construire, page=1000){
   let all=[], from=0;
   for(;;){
     const{data,error}=await construire().order('id',{ascending:true}).range(from, from+page-1);
-    if(error||!data||!data.length) break;
+    // Un solde calculé sur une lecture coupée est faux : on le dit.
+    if(error){ if(typeof notify==='function') notify('Lecture incomplète, montants peut-être faux : '+error.message,'r'); break; }
+    if(!data||!data.length) break;
     all=all.concat(data);
     if(data.length<page) break;
     from+=page;

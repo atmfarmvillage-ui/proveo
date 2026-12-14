@@ -599,14 +599,30 @@ let _REGL_IMPAYES=[];
 async function impayesPole(clientId){
   try{
     const{data,error}=await SB.rpc('gp_impayes_pole',{p_client_id:clientId||null});
-    if(!error && Array.isArray(data)) return data;
+    if(!error && Array.isArray(data) && data.length<1000) return data;
+    if(!error && Array.isArray(data)){
+      // Exactement 1000 : le serveur a peut-être coupé. On lit la suite par pages,
+      // sans doublon (si la fonction rend tout d'un coup, la page suivante n'apporte rien).
+      const vus=new Set(data.map(v=>v.id)); let tout=data.slice(), from=1000;
+      for(;;){
+        const r=await SB.rpc('gp_impayes_pole',{p_client_id:clientId||null}).range(from,from+999);
+        if(r.error) throw r.error;
+        const neufs=(r.data||[]).filter(v=>!vus.has(v.id));
+        neufs.forEach(v=>vus.add(v.id)); tout=tout.concat(neufs);
+        if(!neufs.length || (r.data||[]).length<1000) break;
+        from+=1000;
+      }
+      return tout;
+    }
     console.warn('[impayesPole] fonction indisponible, lecture directe :', error&&error.message);
   }catch(e){ console.warn('[impayesPole]', e); }
-  let q=SB.from('gp_ventes').select('id,client_id,date,montant_total,montant_paye,statut_paiement,formule_nom,point_vente')
-    .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).in('statut_paiement',['impaye','partiel']);
-  if(clientId) q=q.eq('client_id',clientId);
-  if(typeof scopeQueryPDV==='function') q=scopeQueryPDV(q);
-  const{data}=await q.order('date',{ascending:true});
+  const{data}=await _lirePages(()=>{
+    let q=SB.from('gp_ventes').select('id,client_id,date,montant_total,montant_paye,statut_paiement,formule_nom,point_vente')
+      .eq('admin_id',GP_ADMIN_ID).is('deleted_at',null).in('statut_paiement',['impaye','partiel']);
+    if(clientId) q=q.eq('client_id',clientId);
+    if(typeof scopeQueryPDV==='function') q=scopeQueryPDV(q);
+    return q.order('date',{ascending:true});
+  },'Impayés');
   return data||[];
 }
 
