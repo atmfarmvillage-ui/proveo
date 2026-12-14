@@ -913,7 +913,7 @@ function _tourHtmlEssai(v){
   }
   if(v.type !== 'A' && v.type !== 'D') return '';
   const poisson = v.espece === 'poisson' || v.type === 'D';
-  const conseil = poisson ? 'Pêchez 20 poissons au hasard dans le même bassin et pesez-les ensemble.'
+  const conseil = poisson ? 'Pêchez 30 poissons au hasard dans le même bassin et pesez-les ensemble.'
                           : 'Pesez 10 lapereaux sevrés du même âge, un par un ou ensemble.';
   const lignes = v.sacs_offerts.map((e, i) => `<div style="display:flex;gap:6px;align-items:center;font-size:13px;margin:3px 0">
       <span style="flex:1">${_tourEsc(e.sacs)} sac(s) de <b>${_tourEsc(e.formule)}</b> (${_tourEsc(e.poids_sac)} kg)${!e.sorti && e.pdv ? ' · pris à ' + _tourEsc(e.pdv) : ''}</span>
