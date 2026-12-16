@@ -2248,6 +2248,9 @@ async function renderPDV(){
           ? membresP.map(m=>membreCard(m)).join('')
           : '<div style="font-size:11px;color:var(--textm);padding:8px 0">Aucun membre dans ce point de vente.</div>'
         }
+        ${GP_ROLE==='admin'&&p.type_pdv!=='principal'?`<label style="display:flex;gap:10px;align-items:flex-start;padding:10px 0 2px;font-size:13px;color:var(--text);cursor:pointer">
+          <input type="checkbox" style="width:20px;height:20px;flex-shrink:0;margin:0" ${p.reception_auto?'checked':''} onchange="basculerReceptionAuto('${p.id}',this)">
+          <span>N'utilise pas l'appli : réception automatique<br><span style="font-size:12px;color:var(--textm)">Livré = reçu. La somme est due tout de suite, sans confirmation.</span></span></label>`:''}
       </div>`;
     }).join('');
   }
@@ -2353,6 +2356,48 @@ async function savePDV(){
   err.textContent='';
   await renderPDV();
   notify('Point de vente "'+nom+'" créé avec sa caisse ✓','gold');
+}
+
+// Réception automatique d'un point qui n'a pas l'appli (couvoir, élevage…).
+// En cochant : les livraisons en attente deviennent dues, et le stock affiché
+// là-bas est remis à zéro — personne ne l'a jamais fait baisser.
+async function basculerReceptionAuto(id,case_){
+  const oui=case_.checked;
+  const echec=m=>{ case_.checked=!oui; notify(m,'r'); };
+  if(GP_ROLE!=='admin') return echec('Action réservée à l\'administrateur');
+  case_.disabled=true;
+  try{
+    const{data:p,error:e0}=await SB.from('gp_points_vente').select('*').eq('admin_id',GP_ADMIN_ID).eq('id',id).maybeSingle();
+    if(e0||!p) return echec('Point de vente illisible : '+(e0?.message||'introuvable'));
+    if(!('reception_auto' in p)) return echec('Réglage pas encore activé : passe d\'abord le SQL dans Supabase.');
+    let L=[],S=[];
+    if(oui){
+      L=await _impToutesPages(()=>SB.from('gp_livraisons_pdv').select('id,qte_envoyee,montant_total')
+        .eq('admin_id',GP_ADMIN_ID).eq('pdv_dest_nom',p.nom).eq('statut','envoye'));
+      S=(await _impToutesPages(()=>SB.from('gp_stock_produits_pdv').select('id,formule_nom,qte_disponible')
+        .eq('admin_id',GP_ADMIN_ID).eq('pdv_nom',p.nom))).filter(x=>Number(x.qte_disponible||0)!==0);
+      const kg=S.reduce((s,x)=>s+Number(x.qte_disponible||0),0);
+      if(!confirm(`${p.nom} n'utilise pas l'appli ?\n\n`
+        +(L.length?`• ${L.length} livraison(s) en attente seront confirmées : ${fmt(L.reduce((s,x)=>s+Number(x.montant_total||0),0))} F à payer.\n`:'')
+        +(S.length?`• Le stock affiché là-bas (${fmt(Math.round(kg))} kg) sera remis à 0.\n`:'')
+        +`• Les prochaines livraisons seront confirmées toutes seules.`)){ case_.checked=false; return; }
+    } else if(!confirm(`${p.nom} devra confirmer lui-même chaque livraison dans l'appli. Continuer ?`)){ case_.checked=true; return; }
+    const{data:u,error}=await SB.from('gp_points_vente').update({reception_auto:oui}).eq('admin_id',GP_ADMIN_ID).eq('id',id).select('id');
+    if(error||!u?.length) return echec('Réglage non enregistré : '+(error?.message||'droit refusé'));
+    const rates=[];
+    for(const l of L){
+      const{error:e}=await SB.from('gp_livraisons_pdv').update({statut:'confirme',qte_confirmee:l.qte_envoyee,confirme_par:GP_USER?.id,
+        note:'Réception automatique'}).eq('id',l.id).eq('statut','envoye');
+      if(e) rates.push(e.message);
+    }
+    for(const x of S){
+      const{error:e}=await SB.from('gp_stock_produits_pdv').update({qte_disponible:0,updated_at:new Date().toISOString()}).eq('id',x.id);
+      if(e) rates.push(e.message);
+    }
+    if(rates.length) notify(`${rates.length} ligne(s) non mise(s) à jour : ${rates[0]}. Décoche puis recoche la case pour reprendre.`,'r');
+    else notify(oui?`${p.nom} : réception automatique ✓`:`${p.nom} confirmera ses livraisons ✓`,'gold');
+  }catch(e){ echec('Réglage interrompu : '+(e?.message||e)); }
+  finally{ case_.disabled=false; }
 }
 
 async function deletePDV(id,nom){

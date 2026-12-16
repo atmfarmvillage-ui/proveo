@@ -224,6 +224,7 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
   <div class="nav-item admin-only" onclick="showGP('dettes')" data-page="dettes"><span class="nav-icon">💳</span>Dettes secrétaires</div>
   <div class="nav-item admin-only" id="nav-remises" onclick="showGP('remises')" data-page="remises"><span class="nav-icon">🔔</span>Remises à valider</div>
   <div class="nav-item" onclick="showGP('commissions')" data-page="commissions" data-roles="admin,secretaire,directeur,commercial"><span class="nav-icon">🧾</span>Commissions PDV</div>
+  <div class="nav-item admin-only" onclick="showGP('rentabilite')" data-page="rentabilite"><span class="nav-icon">💰</span>Rentabilité</div>
   <div class="nav-item admin-only" onclick="showGP('emprunts')" data-page="emprunts"><span class="nav-icon">🏦</span>Emprunts</div>
   <div class="nav-item admin-only" onclick="showGP('dossier')" data-page="dossier"><span class="nav-icon">🏦</span>Dossier de financement</div>
 
@@ -3674,7 +3675,13 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
   </div>
 </div>
 
-<div class="page" id="page-emprunts">
+<div class="page" id="page-rentabilite">
+    <div class="page-title">💰 Rentabilité</div>
+    <div class="page-sub">Ce que tu gagnes vraiment, sac par sac</div>
+    <div id="rentabilite-content"></div>
+  </div>
+
+  <div class="page" id="page-emprunts">
   <div class="page-title">🏦 Emprunts</div>
   <div class="page-sub">Prêts bancaires et microfinance — capital dû, échéancier, remboursements</div>
   <div id="emprunts-content"><div style="color:var(--textm);font-size:12px">Chargement…</div></div>
@@ -4017,7 +4024,7 @@ try{
 <script src="js/doublons.js?v=1.3.0"></script>
 <script src="js/clients.js?v=2.53.0"></script>
 <script src="js/badges.js?v=1.0.0"></script>
-<script src="js/admin.js?v=2.35.1"></script>
+<script src="js/admin.js?v=2.36.0"></script>
 <script src="js/formule_essai.js?v=1.0.0"></script>
 <script src="js/marge_aliment.js?v=2.27.0"></script>
 <script src="js/aide.js?v=2.26.1"></script>
@@ -4032,7 +4039,7 @@ try{
 <script src="js/confirmations.js?v=2.26.1"></script>
 <script src="js/caisse.js?v=2.37.0"></script>
 <script src="js/inventaire_physique.js?v=2.31.0"></script>
-<script src="js/distribution.js?v=2.49.0"></script>
+<script src="js/distribution.js?v=2.50.0"></script>
 <script src="js/salaires.js?v=2.52.0"></script>
 <script src="js/rapports.js?v=2.56.0"></script>
 <script src="js/dettes.js?v=2.26.1"></script>
@@ -4056,12 +4063,13 @@ try{
 <script src="js/comptes_attente.js?v=1.0.0"></script>
 <script src="js/reservations_admin.js?v=2.27.6"></script>
 <script src="js/strategie_mp.js?v=2.53.0"></script>
-<script src="js/reappro.js?v=2.26.1"></script>
+<script src="js/reappro.js?v=2.27.0"></script>
 <script src="js/ia.js?v=2.26.1"></script>
 <script src="js/marketing.js?v=2.50.0"></script>
 <script src="js/tour.js?v=2.52.1"></script>
 <script src="js/commissions.js?v=2.50.0"></script>
 <script src="js/emprunts.js?v=2.28.0"></script>
+<script src="js/rentabilite.js?v=1.0.0"></script>
 <script src="js/nutrition.js?v=2.32.0"></script>
 <script src="js/prixvente.js?v=1.1.0"></script>
 <script src="js/maj.js?v=1.0.0"></script>

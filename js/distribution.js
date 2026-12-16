@@ -110,6 +110,14 @@ function _livInterne(l){
   return p?.type_pdv==='principal';
 }
 
+// « N'utilise pas l'appli » : ce point (couvoir, élevage) ne confirmera jamais.
+// Livré = reçu : la somme est due tout de suite, et l'aliment n'entre dans aucun
+// stock, puisque personne là-bas ne l'en ferait sortir.
+function _pdvAuto(nom){
+  const list = (typeof GP_PDV_LIST!=='undefined') ? GP_PDV_LIST : [];
+  return !!list.find(p=>p.nom===nom && p.reception_auto);
+}
+
 // ══════════════════════════════════════════════════════════════════
 // TRAÇABILITÉ STOCK (déterministe) — reconstruit la chaîne d'un stock PF
 // depuis les vraies tables : reçu (livraisons confirmées) + produit (lots) −
@@ -198,7 +206,7 @@ async function calcTracabiliteStockAll(){
   });
   // Stock actuel
   stk.forEach(s=>{ if(s.formule_nom) get(s.pdv_nom,s.formule_nom).stock = Number(s.qte_disponible||0); });
-  return Object.values(map).map(o=>{
+  return Object.values(map).filter(o=>!_pdvAuto(o.pdv)).map(o=>{
     const entrees=o.recu+o.produit_kg;
     const theorique=entrees - o.vendu - o.redistribue;
     return {...o, entrees, theorique, ecart: Math.round((o.stock - theorique)*10)/10};
@@ -283,7 +291,7 @@ async function supprimerLivraison(id){
   const poids=Number(l.poids_sac||25);
   let msg=`Supprimer la livraison ${l.ref||''} (${l.formule_nom} → ${l.pdv_dest_nom}) ?\n\n`;
   msg+=`• Stock rendu à ${l.pdv_source_nom}.\n`;
-  if(Number(l.qte_confirmee||0)>0) msg+=`• Stock reçu chez ${l.pdv_dest_nom} retiré.\n`;
+  if(Number(l.qte_confirmee||0)>0 && !_pdvAuto(l.pdv_dest_nom)) msg+=`• Stock reçu chez ${l.pdv_dest_nom} retiré.\n`;
   if(P.length) msg+=`• ${P.length} paiement(s) = ${fmt(P.reduce((s,p)=>s+Number(p.montant||0),0))} F supprimés + retirés de la caisse.\n`;
   msg+=`\nAction irréversible.`;
   if(!confirm(msg)) return;
@@ -292,7 +300,7 @@ async function supprimerLivraison(id){
   if(l.type_produit==='formule'){
     await ajusterStockPDV(l.pdv_source_nom, l.formule_nom, +Number(l.qte_envoyee||0)*poids);
     // 2) Stock DEST (ce qui avait été confirmé)
-    if(Number(l.qte_confirmee||0)>0){
+    if(Number(l.qte_confirmee||0)>0 && !_pdvAuto(l.pdv_dest_nom)){
       await ajusterStockPDV(l.pdv_dest_nom, l.formule_nom, -Number(l.qte_confirmee||0)*poids);
     }
   } else if(l.type_produit==='mp'){
@@ -447,12 +455,12 @@ async function saveLivraison(){
     formule_nom:produitNom,
     type_produit:typeProduit,
     ingredient_id:ingredientId,
-    qte_envoyee:qte,qte_confirmee:0,
+    qte_envoyee:qte,qte_confirmee:dest?.reception_auto?qte:0,
     poids_sac:poidsSac,
     prix_gros_unitaire:prixGros,
     montant_total:qte*prixGros,
     montant_paye:0,
-    statut:'envoye',
+    statut:dest?.reception_auto?'confirme':'envoye',
     statut_paiement:'impaye',
     envoye_par:GP_USER.id,
     date_livraison:today()
@@ -484,9 +492,10 @@ async function saveLivraison(){
     const interne = dest?.type_pdv==='principal';
     const prov = (typeof GP_CONFIG!=='undefined' && GP_CONFIG?.nom_provenderie) || 'PROVENDA';
     const kg = qte*poidsSac;
+    const demande = dest?.reception_auto ? 'Merci de répondre OK à la réception, et de régler. S\'il manque un sac, dites-le aujourd\'hui.' : 'Merci de confirmer la réception et de régler.';
     const msg = interne
       ? `📦 *Transfert interne* — ${refLiv}\nDe : ${sourceNomFinal}\n${produitNom} : ${qte} sac(s) (~${fmtKg(kg)} kg)\n\nMerci de confirmer la réception dans l'app.\n\n_${prov}_`
-      : `📦 *Bon de livraison* — ${refLiv}\nDe : ${sourceNomFinal}\n${produitNom} : ${qte} sac(s) (~${fmtKg(kg)} kg)\n💰 Montant à régler : *${fmt(qte*prixGros)} F*\n\nMerci de confirmer la réception et de régler.\n\n_${prov}_`;
+      : `📦 *Bon de livraison* — ${refLiv}\nDe : ${sourceNomFinal}\n${produitNom} : ${qte} sac(s) (~${fmtKg(kg)} kg)\n💰 Montant à régler : *${fmt(qte*prixGros)} F*\n\n${demande}\n\n_${prov}_`;
     if(telDest && typeof detecterPays==='function'){
       const p = detecterPays(telDest);
       if(p.numero_whatsapp){ window.open('https://wa.me/'+p.numero_whatsapp+'?text='+encodeURIComponent(msg),'_blank'); }
@@ -549,7 +558,7 @@ async function confirmerReceptionLivraison(){
 
   // Crédite le stock du PDV destination — en KG (qté confirmée en sacs × poids du sac)
   const kgRecu = qteConfirmee * Number(l.poids_sac||25);
-  await ajusterStockPDV(l.pdv_dest_nom, l.formule_nom, kgRecu);
+  if(!_pdvAuto(l.pdv_dest_nom)) await ajusterStockPDV(l.pdv_dest_nom, l.formule_nom, kgRecu);
 
   // Si écart → créer dette secrétaire
   if(qteConfirmee<l.qte_envoyee){
