@@ -142,6 +142,33 @@ function _distDettesHtml(dettes){
   </div>`;
 }
 
+// Encart « points de vente qui doivent » pour les pages Clients et Impayés :
+// leurs dettes sont des LIVRAISONS, qu'on paie dans Distribution PDV — sans cet
+// encart la secrétaire de Lomé les cherchait chez les clients (Couvoir pro, 16/12).
+async function afficherDettesPdvDans(idBoite){
+  const box=document.getElementById(idBoite); if(!box) return;
+  try{
+    if(!GP_PDV_LIST.length){
+      const{data,error}=await SB.from('gp_points_vente').select('*').eq('admin_id',GP_ADMIN_ID);
+      if(error) throw error; GP_PDV_LIST=data||[];
+    }
+    const dettes=await _distDettesParClient(GP_POINT_VENTE||'Production');
+    if(dettes===null) throw new Error('lecture des livraisons impossible');
+    if(!dettes.length){ box.innerHTML=''; return; }
+    const j=d=>d?d.split('-').reverse().slice(0,2).join('/'):'';
+    box.innerHTML=`<div class="card" style="margin-bottom:14px;border-left:4px solid var(--red)">
+      <div style="font-weight:700;margin-bottom:4px">🚚 Points de vente qui doivent (livraisons)</div>
+      <div style="font-size:11px;color:var(--textm);margin-bottom:6px">Ces dettes ne sont pas des ventes clients : leur paiement se note dans <b>Distribution PDV</b>, bouton 💳 Payer sur chaque livraison.</div>
+      ${dettes.map(d=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid var(--border,#e5e7eb)">
+        <span>${String(d.nom).replace(/[<>&"]/g,'')} <span style="color:var(--textm);font-size:11px">· ${d.n} livraison${d.n>1?'s':''} depuis le ${j(d.depuis)}</span></span>
+        <strong style="color:var(--red)">${fmt(Math.round(d.reste))} F</strong></div>`).join('')}
+      <button class="btn btn-g btn-sm" style="margin-top:8px" onclick="showGP('distribution')">💳 Aller payer dans Distribution PDV</button>
+    </div>`;
+  }catch(e){
+    box.innerHTML=`<div style="font-size:12px;color:var(--red);margin-bottom:10px">⚠ Dettes des points de vente illisibles : ${String(e?.message||e).replace(/[<>&"]/g,'')}</div>`;
+  }
+}
+
 function _livInterne(l){
   if(!l) return false;
   const list = (typeof GP_PDV_LIST!=='undefined') ? GP_PDV_LIST : [];

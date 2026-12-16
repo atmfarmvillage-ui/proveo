@@ -933,6 +933,7 @@ function cliBadgePdv(pv){
 }
 
 async function renderClients(){
+  if(typeof afficherDettesPdvDans==='function') afficherDettesPdvDans('cli-dettes-pdv');
   const search=document.getElementById('cl-search')?.value.toLowerCase()||'';
   let filtered=GP_CLIENTS.filter(c=>c.nom.toLowerCase().includes(search)||(c.telephone||'').includes(search));
   filtered=filtered.filter(_cliPasseFiltreSuivi);

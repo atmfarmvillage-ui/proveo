@@ -124,6 +124,7 @@ async function renderImpayes(){
   const box = document.getElementById('imp-content');
   if(!box) return;
   box.innerHTML = '<div class="page-sub">Chargement…</div>';
+  if(typeof afficherDettesPdvDans==='function') afficherDettesPdvDans('imp-dettes-pdv');
   try{
     if(typeof collecterImpayes !== 'function'){
       throw new Error("La collecte des impayés n'est pas chargée (dashboard_drill.js).");
