@@ -58,14 +58,18 @@ async function renderDistribution(){
   const totalEnvoye=L.reduce((s,l)=>s+Number(l.montant_total||0),0);
   // Un PDV PRINCIPAL est un prolongement de la Production : la livraison est un
   // transfert interne (pas de dette). Seuls les PDV secondaires (revendeurs) doivent.
-  const totalDu=L.reduce((s,l)=> s + (_livInterne(l)?0:(Number(l.montant_total||0)-Number(l.montant_paye||0))),0);
+  // Dette RÉELLE : toutes les livraisons, pas seulement les 50 affichées.
+  const dettes=await _distDettesParClient(monPDV);
+  const totalDu=dettes?dettes.reduce((s,d)=>s+d.reste,0)
+    :L.reduce((s,l)=> s + (_livInterne(l)?0:(Number(l.montant_total||0)-Number(l.montant_paye||0))),0);
   const enAttente=L.filter(l=>l.statut==='envoye').length;
 
   document.getElementById('dist-kpis').innerHTML=`
     <div class="econo-box"><div class="econo-val">${L.length}</div><div class="econo-lbl">Livraisons</div></div>
     <div class="econo-box"><div class="econo-val" style="color:var(--gold)">${fmt(totalEnvoye)}</div><div class="econo-lbl">Total livré (F)</div></div>
     <div class="econo-box"><div class="econo-val" style="color:var(--red)">${fmt(totalDu)}</div><div class="econo-lbl">Total dû (F)</div></div>
-    <div class="econo-box"><div class="econo-val" style="color:${enAttente>0?'var(--gold)':'var(--green)'}">${enAttente}</div><div class="econo-lbl">En attente confirmation</div></div>`;
+    <div class="econo-box"><div class="econo-val" style="color:${enAttente>0?'var(--gold)':'var(--green)'}">${enAttente}</div><div class="econo-lbl">En attente confirmation</div></div>
+    ${_distDettesHtml(dettes)}`;
 
   // Liste
   document.getElementById('dist-liste').innerHTML=L.length?`
@@ -103,10 +107,45 @@ async function renderDistribution(){
 }
 
 // Livraison "interne" = destination est un PDV PRINCIPAL (prolongement de Production) → pas de dette.
+// Ce que doit chaque client revendeur (VPS, Couvoir pro…) : livraisons
+// non internes, non annulées, sur TOUTE la période. null = lecture impossible.
+async function _distDettesParClient(monPDV){
+  const tout=[]; 
+  for(let de=0;;de+=1000){
+    const{data,error}=await SB.from('gp_livraisons_pdv')
+      .select('pdv_dest_id,pdv_dest_nom,pdv_source_nom,montant_total,montant_paye,statut,date_livraison,created_at')
+      .eq('admin_id',GP_ADMIN_ID).order('created_at',{ascending:true}).range(de,de+999);
+    if(error){ console.warn('Dettes PDV :',error.message); return null; }
+    tout.push(...(data||[])); if(!data||data.length<1000) break;
+  }
+  const par={};
+  tout.forEach(l=>{
+    if(_livInterne(l) || l.statut==='annule') return;
+    if(GP_ROLE!=='admin' && l.pdv_dest_nom!==monPDV && l.pdv_source_nom!==monPDV) return;
+    const reste=Number(l.montant_total||0)-Number(l.montant_paye||0);
+    if(reste<=0) return;
+    const k=l.pdv_dest_nom||'?'; const d=par[k]||(par[k]={nom:k,reste:0,n:0,depuis:null});
+    d.reste+=reste; d.n++; const dt=(l.date_livraison||l.created_at||'').slice(0,10);
+    if(dt && (!d.depuis||dt<d.depuis)) d.depuis=dt;
+  });
+  return Object.values(par).sort((a,b)=>b.reste-a.reste);
+}
+function _distDettesHtml(dettes){
+  if(dettes===null) return `<div style="grid-column:1/-1;font-size:12px;color:var(--red)">⚠ Impossible de lire toutes les livraisons : le total dû ci-dessus ne compte que les 50 dernières.</div>`;
+  if(!dettes.length) return '';
+  const j=d=>d?d.split('-').reverse().slice(0,2).join('/'):'';
+  return `<div class="card" style="grid-column:1/-1;padding:10px 14px">
+    <div style="font-weight:700;margin-bottom:6px">💰 Ce que doit chaque client</div>
+    ${dettes.map(d=>`<div style="display:flex;justify-content:space-between;gap:10px;padding:3px 0;border-top:1px solid var(--border,#e5e7eb)">
+      <span>${String(d.nom).replace(/[<>&"]/g,"")} <span style="color:var(--textm);font-size:11px">· ${d.n} livraison${d.n>1?'s':''} non payée${d.n>1?'s':''} depuis le ${j(d.depuis)}</span></span>
+      <strong style="color:var(--red)">${fmt(Math.round(d.reste))} F</strong></div>`).join('')}
+  </div>`;
+}
+
 function _livInterne(l){
   if(!l) return false;
   const list = (typeof GP_PDV_LIST!=='undefined') ? GP_PDV_LIST : [];
-  const p = list.find(x=> x.id===l.pdv_dest_id || x.nom===l.pdv_dest_nom);
+  const p = list.find(x=> (l.pdv_dest_id && x.id===l.pdv_dest_id) || x.nom===l.pdv_dest_nom);
   return p?.type_pdv==='principal';
 }
 
@@ -311,11 +350,14 @@ async function supprimerLivraison(id){
   // 3) Paiements + entrées caisse
   for(const p of P){
     try{
-      const{data:mv}=await SB.from('gp_mouvements_caisse').select('id')
-        .eq('admin_id',GP_ADMIN_ID).eq('type','entree').eq('categorie','vente_gros')
-        .eq('montant',p.montant).eq('description',`Règlement livraison → ${l.pdv_dest_nom||''} · ${p.mode}`).limit(1);
+      const base=()=>SB.from('gp_mouvements_caisse').select('id').eq('admin_id',GP_ADMIN_ID).eq('type','entree').eq('categorie','vente_gros');
+      const desc=`Règlement livraison → ${l.pdv_dest_nom||''} · ${p.mode}`;
+      let{data:mv}=await base().eq('description',desc+_plMarque(p.id)).limit(1);
+      // Anciens paiements, sans marque : même montant ET même jour. Un paiement
+      // « déjà dans la caisse » n'a pas de mouvement : on n'en efface pas un autre.
+      if(!mv||!mv.length) ({data:mv}=await base().eq('description',desc).eq('montant',p.montant).eq('date_mouvement',p.date_paiement).limit(1));
       if(mv&&mv.length) await SB.from('gp_mouvements_caisse').delete().eq('id',mv[0].id);
-    }catch(e){}
+    }catch(e){ notify('Entrée de caisse non retirée : '+(e?.message||e),'r'); }
   }
   if(P.length){ try{ await SB.from('gp_paiements_livraison_pdv').delete().eq('livraison_id',id); }catch(e){} }
 
@@ -574,57 +616,96 @@ async function confirmerReceptionLivraison(){
 }
 
 // ── PAIEMENT LIVRAISON ────────────────────────────
+// L'argent entre dans la caisse où il est VRAIMENT arrivé, au jour où il est
+// vraiment arrivé. Avant, il tombait toujours dans le tiroir espèces, à la date
+// du jour : un paiement Mobile Money creusait deux écarts à la clôture.
+const _PL_TYPE={especes:'physique',mobile_money:'mobile_money',virement:'banque',cheque:'banque'};
+let _PL={reste:0,source:'',caisses:[]};
+function _plMarque(id){ return ' · PL-'+String(id||'').slice(0,8); }   // relie le mouvement à SON paiement
+
 async function ouvrirPaiementLivraison(livId,destNom,resteAPayer){
-  document.getElementById('pl-livraison-id').value=livId;
-  document.getElementById('pl-dest-nom').textContent=destNom;
-  document.getElementById('pl-reste').textContent=fmt(resteAPayer)+' F';
-  document.getElementById('pl-montant').value='';
-  document.getElementById('pl-err').textContent='';
-  document.getElementById('modal-paiement-livraison').style.display='flex';
+  const $=i=>document.getElementById(i);
+  $('pl-livraison-id').value=livId;
+  $('pl-dest-nom').textContent=destNom;
+  $('pl-reste').textContent=fmt(resteAPayer)+' F';
+  $('pl-montant').value=''; $('pl-err').textContent='';
+  $('pl-mode').value='especes'; $('pl-date').value=today(); $('pl-date').max=today();
+  $('pl-deja').checked=false;
+  // Réservé à l'admin : marquer payé sans rien mettre en caisse peut cacher un manque.
+  $('pl-deja-wrap').style.display=GP_ROLE==='admin'?'flex':'none';
+  ['pl-montant','pl-date','pl-caisse'].forEach(i=>$(i).style.borderColor='');
+  _PL={reste:Number(resteAPayer)||0,source:'',caisses:[]};
+  $('pl-caisse').innerHTML='<option value="">Chargement…</option>';
+  $('modal-paiement-livraison').style.display='flex';
+  try{
+    const[{data:l,error},C]=await Promise.all([
+      SB.from('gp_livraisons_pdv').select('pdv_source_nom').eq('id',livId).maybeSingle(), caissesAccessibles()]);
+    if(error) throw error;
+    if($('pl-livraison-id').value!==livId) return;
+    _PL.source=l?.pdv_source_nom||'Production'; _PL.caisses=C;
+  }catch(e){ $('pl-err').textContent='Caisses illisibles : '+(e?.message||e); }
+  majCaissesPaiementLiv();
+}
+
+function majCaissesPaiementLiv(){
+  const $=i=>document.getElementById(i), type=_PL_TYPE[$('pl-mode').value]||'physique';
+  const C=_PL.caisses.filter(c=>c.type===type);
+  const src=['Siège',''].includes(_PL.source)?'Production':_PL.source;
+  const propre=C.filter(c=>(c.point_vente||'Production')===src);
+  const choix=propre.length===1?propre[0].id:(C.length===1?C[0].id:'');
+  $('pl-caisse').innerHTML=(C.length?'<option value="">— Choisir la caisse —</option>':'<option value="">Aucune caisse de ce type pour toi</option>')
+    +C.map(c=>`<option value="${c.id}"${c.id===choix?' selected':''}>${iconeCaisse(c.type)} ${_impEsc(c.nom)}</option>`).join('');
+  $('pl-caisse').style.borderColor='';
+  $('pl-caisse-wrap').style.display=$('pl-deja').checked?'none':'';
 }
 
 async function savePaiementLivraison(){
-  const livId=document.getElementById('pl-livraison-id')?.value;
-  const montant=+document.getElementById('pl-montant')?.value||0;
-  const mode=document.getElementById('pl-mode')?.value||'especes';
-  const err=document.getElementById('pl-err');
-  if(!montant){err.textContent='Montant requis.';return;}
-
-  await SB.from('gp_paiements_livraison_pdv').insert({
-    livraison_id:livId,admin_id:GP_ADMIN_ID,montant,mode,date_paiement:today()
-  });
-
-  const{data:l}=await SB.from('gp_livraisons_pdv').select('montant_total,montant_paye,pdv_source_nom,pdv_dest_nom').eq('id',livId).maybeSingle();
-  if(l){
-    const nouveauPaye=Number(l.montant_paye||0)+montant;
-    const statutPaiement=nouveauPaye>=Number(l.montant_total)?'paye':nouveauPaye>0?'partiel':'impaye';
-    const statutLiv=statutPaiement==='paye'?'solde':'confirme';
-    await SB.from('gp_livraisons_pdv').update({
-      montant_paye:nouveauPaye,
-      statut_paiement:statutPaiement,
-      statut:statutLiv
-    }).eq('id',livId);
-
-    // 💵 ENTRÉE en caisse du PDV SOURCE (principal/Production) — l'argent reçu du secondaire
-    const source=l.pdv_source_nom;
-    let cq=SB.from('gp_caisses').select('id').eq('admin_id',GP_ADMIN_ID).eq('type','physique');
-    cq = (source && source!=='Production' && source!=='Siège')
-      ? cq.eq('point_vente', source)
-      : cq.is('point_vente', null);
-    const{data:caisses}=await cq.limit(1);
-    if(caisses?.length){
-      await SB.from('gp_mouvements_caisse').insert({
-        admin_id:GP_ADMIN_ID, caisse_id:caisses[0].id,
-        type:'entree', categorie:'vente_gros',
-        montant, date_mouvement:today(),
-        description:`Règlement livraison → ${l.pdv_dest_nom||''} · ${mode}`,
+  const $=i=>document.getElementById(i), err=$('pl-err'), btn=$('pl-ok');
+  if(btn.disabled) return;
+  const livId=$('pl-livraison-id').value, montant=Math.round(Number($('pl-montant').value)||0), mode=$('pl-mode').value||'especes';
+  const date=$('pl-date').value, deja=GP_ROLE==='admin'&&$('pl-deja').checked, caisseId=$('pl-caisse').value;
+  const manque=[];
+  const verif=(id,ok,txt)=>{ $(id).style.borderColor=ok?'':'var(--red)'; if(!ok) manque.push(txt); };
+  verif('pl-montant',montant>0,'le montant');
+  verif('pl-date',!!date&&date<=today(),date>today()?'une date qui n\'est pas dans le futur':'la date');
+  verif('pl-caisse',deja||!!caisseId,'la caisse où l\'argent est entré');
+  if(manque.length){ err.textContent='Il manque : '+manque.join(', ')+'.'; return; }
+  btn.disabled=true; err.textContent='';
+  let pay=null, mvt=null;
+  try{
+    // On relit la livraison : un autre a pu encaisser entre-temps.
+    const{data:l,error:e0}=await SB.from('gp_livraisons_pdv').select('montant_total,montant_paye,pdv_dest_nom').eq('id',livId).maybeSingle();
+    if(e0||!l) throw new Error('livraison illisible : '+(e0?.message||'introuvable'));
+    const total=Number(l.montant_total||0), paye=Number(l.montant_paye||0);
+    if(montant>total-paye+0.5){ $('pl-montant').style.borderColor='var(--red)'; throw new Error(`il ne reste que ${fmt(total-paye)} F à payer sur cette livraison.`); }
+    const r1=await SB.from('gp_paiements_livraison_pdv').insert({livraison_id:livId,admin_id:GP_ADMIN_ID,montant,mode,date_paiement:date}).select().maybeSingle();
+    if(r1.error||!r1.data) throw new Error('paiement refusé : '+(r1.error?.message||'aucune réponse'));
+    pay=r1.data;
+    if(!deja){
+      const r2=await SB.from('gp_mouvements_caisse').insert({
+        admin_id:GP_ADMIN_ID, caisse_id:caisseId, type:'entree', categorie:'vente_gros', montant, date_mouvement:date,
+        description:`Règlement livraison → ${l.pdv_dest_nom||''} · ${mode}`+_plMarque(pay.id),
         enregistre_par:GP_USER?.id, enregistre_par_nom:GP_USER?.email?.split('@')[0]
-      });
+      }).select('id').maybeSingle();
+      if(r2.error||!r2.data) throw new Error('entrée en caisse refusée : '+(r2.error?.message||'aucune réponse'));
+      mvt=r2.data;
     }
-    notify(`Paiement de ${fmt(montant)} F enregistré ✓`,'gold');
+    const neuf=paye+montant, solde=neuf>=total-0.5;
+    const r3=await SB.from('gp_livraisons_pdv').update({montant_paye:neuf,statut_paiement:solde?'paye':'partiel',statut:solde?'solde':'confirme'})
+      .eq('id',livId).select('id');
+    if(r3.error||!r3.data?.length) throw new Error('livraison non mise à jour : '+(r3.error?.message||'droit refusé'));
+  }catch(e){
+    // Tout ou rien : jamais d'argent en caisse sans la dette qui baisse, ni l'inverse.
+    let reste='';
+    if(mvt){ const{data,error}=await SB.from('gp_mouvements_caisse').delete().eq('id',mvt.id).select('id'); if(error||!data?.length) reste=' ⚠ Une entrée de caisse est restée : préviens l\'admin.'; }
+    if(pay){ const{data,error}=await SB.from('gp_paiements_livraison_pdv').delete().eq('id',pay.id).select('id'); if(error||!data?.length) reste+=' ⚠ Une ligne de paiement est restée : préviens l\'admin.'; }
+    err.textContent='Non enregistré, '+(e?.message||e)+reste;
+    btn.disabled=false; return;
   }
-
-  document.getElementById('modal-paiement-livraison').style.display='none';
+  btn.disabled=false;
+  const nomC=_PL.caisses.find(c=>c.id===caisseId)?.nom||'la caisse';
+  notify(deja?`Paiement de ${fmt(montant)} F noté, sans toucher à la caisse ✓`:`Paiement de ${fmt(montant)} F entré dans ${nomC} ✓`,'gold');
+  $('modal-paiement-livraison').style.display='none';
   await renderDistribution();
 }
 

@@ -3517,6 +3517,12 @@ async function supprimerVente(id){
 
   // 4. EXÉCUTION DES REVERTS
 
+  // 4.0 L'ARGENT D'ABORD, et vérifié. Une secrétaire n'a pas le droit d'effacer un
+  // mouvement de caisse : la base refusait SANS erreur, la vente partait, l'argent
+  // restait. 31 ventes, 499 099 F fantômes trouvés le 16/12/2026.
+  const argent = await _venteRendreArgent(id, CM);
+  if(!argent.ok){ notify(argent.raison,'r'); try{ alert('⚠️ '+argent.raison); }catch(_){} return; }
+
   // 4a. Re-créditer le stock formules (gp_stock_produits_pdv)
   const pdvStock = vente.point_vente || 'Production';
   for(const l of L){
@@ -3550,9 +3556,6 @@ async function supprimerVente(id){
   const refVente = 'Vente '+id.slice(0,8);
   await SB.from('gp_stock_mp').delete()
     .eq('admin_id',GP_ADMIN_ID).eq('ref',refVente);
-
-  // 4c. Supprimer les mouvements caisse liés à la vente
-  await SB.from('gp_mouvements_caisse').delete().eq('vente_id',id);
 
   // 4c bis. Retirer ses paiements du relevé client. Ils portent l'horodatage EXACT de la
   // suppression de la vente : la restauration remet ceux-là, et aucun autre.
@@ -3612,11 +3615,16 @@ async function supprimerVente(id){
   try{ await SB.from('gp_commissions').delete().eq('admin_id',GP_ADMIN_ID).eq('vente_id',id).eq('statut','due'); }catch(_){}
 
   // 4e. Soft-delete la vente
-  await SB.from('gp_ventes').update({
+  const _fin = await SB.from('gp_ventes').update({
     deleted_at: _suppr,
     deleted_by: GP_USER?.id,
     deleted_by_nom: GP_USER?.email?.split('@')[0] || 'admin'
-  }).eq('id',id).eq('admin_id',GP_ADMIN_ID);
+  }).eq('id',id).eq('admin_id',GP_ADMIN_ID).select('id');
+  if(_fin.error || !(_fin.data||[]).length){
+    const _m = 'L\'argent et le stock ont été rendus, mais la vente est restée dans la liste'+(_fin.error?' : '+_fin.error.message:' (droit refusé)')+'. Préviens l\'admin avant de recommencer.';
+    notify(_m,'r'); try{ alert('⚠️ '+_m); }catch(_){}
+    await renderVentes(); return;
+  }
 
   // 5. Audit log
   try{
@@ -3639,6 +3647,23 @@ async function supprimerVente(id){
   await renderVentes();
   if(typeof renderCaisse === 'function') await renderCaisse();
   notify(`Vente supprimée — ${reverts.length} impact(s) reverté(s) ✓`,'gold');
+}
+
+// Retire de la caisse l'argent d'une vente qu'on supprime. Rend { ok, raison }.
+// La fonction de la base applique la même règle que canModify (24 h, sa saisie).
+async function _venteRendreArgent(id, CM){
+  const fin = ' La vente n\'est PAS supprimée.';
+  try{
+    const r = await SB.rpc('gp_rendre_argent_vente', { p_vente: id });
+    if(!r.error) return { ok:true };
+    // Fonction pas encore installée : effacement direct, mais vérifié.
+    if(!/PGRST202|42883/.test(String(r.error.code))) return { ok:false, raison:'L\'argent n\'a pas pu sortir de la caisse : '+r.error.message+'.'+fin };
+    if(!CM.length) return { ok:true };
+    const d = await SB.from('gp_mouvements_caisse').delete().eq('vente_id',id).select('id');
+    if(d.error) return { ok:false, raison:'L\'argent n\'a pas pu sortir de la caisse : '+d.error.message+'.'+fin };
+    if((d.data||[]).length < CM.length) return { ok:false, raison:'Ton compte ne peut pas retirer cet argent de la caisse. Demande à l\'admin.'+fin };
+    return { ok:true };
+  }catch(e){ return { ok:false, raison:'Caisse injoignable : '+((e&&e.message)||e)+'.'+fin }; }
 }
 
 // Modal de confirmation suppression vente
