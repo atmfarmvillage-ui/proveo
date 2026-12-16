@@ -204,6 +204,8 @@ async function confirmerReappro(id){
   if(!r || r.statut!=='demande'){ notify('Demande introuvable ou déjà traitée','r'); return; }
   if(!confirm(`Confirmer et livrer le réappro à ${r.pdv_demandeur} ? Le stock de ${r.source} sera décrémenté.`)) return;
 
+  const{data:_dest}=await SB.from('gp_points_vente').select('*').eq('admin_id',GP_ADMIN_ID).eq('nom',r.pdv_demandeur).maybeSingle();
+  const auto=!!(_dest&&_dest.reception_auto);
   for(const it of (r.items||[])){
     const poids=Number(it.poids_sac)||25;
     const kg=Number(it.nb_sacs)*poids;
@@ -221,10 +223,10 @@ async function confirmerReappro(id){
       ref:'REAP-'+Date.now().toString().slice(-6),
       pdv_source_nom:r.source, pdv_dest_nom:r.pdv_demandeur,
       type_relation:'vente_gros', formule_nom:it.formule, type_produit:'formule',
-      qte_envoyee:it.nb_sacs, qte_confirmee:0, poids_sac:poids,
+      qte_envoyee:it.nb_sacs, qte_confirmee:auto?it.nb_sacs:0, poids_sac:poids,
       prix_gros_unitaire: prixSac,
       montant_total:montant, montant_paye:0,
-      statut:'envoye', statut_paiement:'impaye',
+      statut:auto?'confirme':'envoye', statut_paiement:'impaye',
       envoye_par:GP_USER?.id, date_livraison:today()
     });
     if(typeof ajusterStockPDV==='function') await ajusterStockPDV(r.source, it.formule, -kg);
