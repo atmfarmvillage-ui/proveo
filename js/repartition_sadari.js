@@ -1,6 +1,7 @@
 // ═══ RÉPARTIR UNE VENTE D'ALIMENT SADARI ENTRE LES ATELIERS D'UNE FERME ═══
 // LE MÊME FICHIER dans PROVENDA (js/) et dans AGRI-X (js/pages/) : la secrétaire et le patron voient le même écran.
-// Rien n'est choisi à leur place : l'appli propose au plus ce qui a été choisi la dernière fois, et le total doit tomber juste.
+// L'appli PROPOSE, la personne vérifie : d'abord ce qui a été choisi la dernière fois, sinon ce que le nom de l'aliment dit sans
+// aucun doute (un seul atelier possible, un seul aliment possible). Au moindre doute la case reste vide. Le total doit tomber juste.
 //   RepSadari.ouvrir(boite, { lignes, ateliers, propositions }) puis RepSadari.lire(boite) → { ok, lignes, erreurs }
 (function (racine) {
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -16,11 +17,43 @@
     if (voulu > 0 && voulu <= 100 && !L.includes(voulu) && Math.abs(kg / voulu - Math.round(kg / voulu)) < 1e-6) L.unshift(voulu);
     return L.filter((p) => p !== 1).concat(1);
   }
+  // ── Ce que le nom de la formule dit clairement ──
+  const SYN = { lapine: 'lapin', lapereau: 'lapin', porcelet: 'porc', truie: 'porc', verrat: 'porc', cochon: 'porc', porcin: 'porc', cane: 'canard', caneton: 'canard', pintadeau: 'pintade', dindon: 'dinde', dindonneau: 'dinde', chevreau: 'chevre', caprin: 'chevre', brebi: 'mouton', agneau: 'mouton', ovin: 'mouton', cunicole: 'lapin' };
+  const ANIMAUX = ['lapin', 'porc', 'canard', 'caille', 'pintade', 'dinde', 'oie', 'pigeon', 'goliath', 'brahma', 'chevre', 'mouton', 'boeuf', 'vache', 'bovin', 'veau', 'aulacode', 'agouti', 'poisson', 'tilapia', 'clarias', 'silure', 'cheval', 'chien', 'coq', 'coquelet'];
+  const STADES = [['preponte', /^(preponte|prepondeuse)$/], ['ponte', /^ponte$/], ['demarrage', /^(demarrage|demarreur|demar|starter)$/], ['croissance', /^(croissance|croiss|grower)$/], ['finition', /^(finition|finisseur)$/],
+    ['engraissement', /^(engraissement|engrais)$/], ['repro', /^(repro|reproduction|reproducteur|reproductrice)$/], ['gestation', /^(gestation|gestante)$/], ['allaitement', /^(allaitement|allaitante|lactation)$/], ['sevrage', /^(sevrage|sevre|postsevrage)$/], ['bourrage', /^(bourrage|bourage)$/]];
+  const VAGUES = ['poule', 'poulet', 'chair', 'ponte', 'pondeuse', 'repro', 'reproduction', 'reproducteur', 'volaille', 'elevage', 'aliment', 'bande', 'incubateur'];
+  const mots = (s) => norm(s).replace(/œ/g, 'oe').replace(/\b(pre|post)[\s-]+(?=pon|sevr)/g, '$1').split(/[^a-z0-9]+/).filter(Boolean).map((m) => { const x = m.length > 3 ? m.replace(/(eaux)$/, 'eau').replace(/s$/, '') : m; return SYN[x] || x; });
+  const stades = (M) => STADES.filter(([, r]) => M.some((m) => r.test(m))).map(([k]) => k);
+  const variante = (M) => M.filter((m) => /^[a-z]$|^\d+$/.test(m)).join(' ');   // « Lapin repro A » n'est pas « Lapin repro B »
+  function devinerAtelier(formule, ateliers) {
+    const M = mots(formule), betes = M.filter((m) => ANIMAUX.includes(m));
+    const L = (ateliers || []).filter((a) => {
+      if (a.type === 'bande') return !betes.length && (a.genre === 'Poulets de chair' ? M.includes('chair') && !M.includes('pondeuse') : (M.includes('pondeuse') || M.includes('ponte') || M.includes('preponte')) && !M.includes('chair'));
+      const S = mots(a.nom + ' ' + String(a.code || a.cle.split(':')[1] || '').replace(/_/g, ' '));
+      return S.some((m) => m.length > 2 && !VAGUES.includes(m) && M.includes(m));
+    });
+    const animaux = [...new Set(betes)];
+    return L.length === 1 && animaux.length < 2 ? L[0] : null;
+  }
+  function devinerAliment(formule, atelier) {
+    const L = ((atelier && atelier.aliments) || []).filter((x) => !x.autre), M = mots(formule), s = stades(M).join();
+    if (atelier && atelier.type === 'bande') { const b = L.filter((x) => x.id === s); return b.length === 1 ? b[0] : null; }
+    const pareil = L.filter((x) => mots(x.nom).join(' ') === M.join(' ')); if (pareil.length === 1) return pareil[0];
+    const v = variante(M);
+    const bons = s ? L.filter((x) => stades(mots(x.nom)).join() === s) : [];
+    if (bons.length !== 1) return null;
+    const w = variante(mots(bons[0].nom)); return v && w && v !== w ? null : bons[0];
+  }
   function etatInitial(ligne, propositions, ateliers) {
     const p = (propositions || {})[norm(ligne.formule)], poids = poidsPossibles(ligne.kg, Number(ligne.poids_sac));
     const ps = [Number(ligne.poids_sac), p && Number(p.poids_sac)].find((x) => poids.includes(x)) || poids[0];
     const bons = ((p && p.parts) || []).filter((x) => { const a = ateliers.find((y) => y.cle === x.cle); return a && a.aliments.some((y) => String(y.id) === String(x.aliment)); });
-    const parts = bons.length ? bons.map((x) => ({ cle: x.cle, aliment: String(x.aliment), sacs: bons.length === 1 ? String(ligne.kg / ps) : '' })) : [{ cle: '', aliment: '', sacs: '' }];
+    let parts = bons.map((x) => ({ cle: x.cle, aliment: String(x.aliment), sacs: bons.length === 1 ? nb(ligne.kg / ps) : '' }));
+    if (!parts.length) {
+      const a = devinerAtelier(ligne.formule, ateliers), al = a && devinerAliment(ligne.formule, a);
+      parts = [a ? { cle: a.cle, aliment: al ? String(al.id) : '', sacs: nb(ligne.kg / ps), auto: { cle: 1, aliment: al ? 1 : 0, sacs: 1 } } : { cle: '', aliment: '', sacs: '' }];
+    }
     return { ligne, poids, poids_sac: ps, parts, propose: bons.length > 0 };
   }
   const placeKg = (l) => l.parts.reduce((t, p) => t + (num(p.sacs) > 0 ? num(p.sacs) : 0) * l.poids_sac, 0);
@@ -50,6 +83,7 @@
   function dessiner(box) {
     const { E, ateliers } = box._rs, rouge = box._rs.rouge || [];
     const faux = (i, j, c) => (rouge.some((e) => e.i === i && e.j === j && e.champ === c) ? ';border:2px solid var(--red)' : '');
+    const dit = (p, c) => (p.auto && p.auto[c] ? '<div data-rs-auto="' + c + '" style="font-size:11px;font-weight:700;color:var(--goldd);margin-top:3px">' + (c === 'sacs' ? 'proposé' : 'proposé, vérifie') + '</div>' : '');
     const st = 'width:100%;min-height:40px;box-sizing:border-box';
     box.innerHTML = E.map((l, i) => {
       const total = l.ligne.kg / l.poids_sac, reste = r2(l.ligne.kg - placeKg(l)), juste = Math.abs(reste) <= 0.01;
@@ -59,19 +93,19 @@
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;text-transform:none;letter-spacing:normal;margin:0"><span>${nb(l.ligne.kg)} kg en</span>
             <select data-rs="poids" data-i="${i}" style="min-height:36px;width:auto">${l.poids.map((p) => `<option value="${p}" ${p === l.poids_sac ? 'selected' : ''}>${p === 1 ? 'vrac (au kilo)' : `${nb(l.ligne.kg / p)} sac${l.ligne.kg / p > 1 ? 's' : ''} de ${nb(p)} kg`}</option>`).join('')}</select></label>
         </div>
-        ${l.propose ? `<div style="font-size:12px;color:var(--gold);font-weight:700;margin-top:6px">Proposé comme la dernière fois : vérifie avant d'envoyer.</div>` : ''}
+        ${l.propose ? `<div style="font-size:12px;color:var(--goldd);font-weight:700;margin-top:6px">Proposé comme la dernière fois : vérifie avant d'envoyer.</div>` : ''}
         ${l.parts.map((p, j) => {
           const a = ateliers.find((x) => x.cle === p.cle), bande = ateliers.filter((x) => x.type === 'bande'), esp = ateliers.filter((x) => x.type !== 'bande');
           const opt = (x) => `<option value="${esc(x.cle)}" ${x.cle === p.cle ? 'selected' : ''}>${esc(x.nom)}${x.type === 'bande' ? ' (' + esc(x.genre) + ')' : ''}${x.techniciens.length ? ' : ' + esc(x.techniciens.map((t) => t.nom).join(', ')) : ''}</option>`;
           return `<div style="margin-top:10px;padding-top:10px;border-top:1px dashed var(--border2)">
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end">
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-start">
               <div style="flex:2 1 170px;min-width:0"><div style="font-size:11px;color:var(--textm);margin-bottom:3px">Atelier</div>
-                <select data-rs="cle" data-i="${i}" data-j="${j}" style="${st}${faux(i, j, 'cle')}"><option value="">Choisis l'atelier</option>${bande.length ? `<optgroup label="Volaille">${bande.map(opt).join('')}</optgroup>` : ''}${esp.length ? `<optgroup label="Élevages">${esp.map(opt).join('')}</optgroup>` : ''}</select></div>
+                <select data-rs="cle" data-i="${i}" data-j="${j}" style="${st}${faux(i, j, 'cle')}"><option value="">Choisis l'atelier</option>${bande.length ? `<optgroup label="Volaille">${bande.map(opt).join('')}</optgroup>` : ''}${esp.length ? `<optgroup label="Élevages">${esp.map(opt).join('')}</optgroup>` : ''}</select>${dit(p, 'cle')}</div>
               <div style="flex:2 1 170px;min-width:0"><div style="font-size:11px;color:var(--textm);margin-bottom:3px">C'est quel aliment de la ferme ?</div>
-                <select data-rs="aliment" data-i="${i}" data-j="${j}" style="${st}${faux(i, j, 'aliment')}" ${a ? '' : 'disabled'}><option value="">${a ? "Choisis l'aliment" : "L'atelier d'abord"}</option>${a ? a.aliments.map((x) => `<option value="${esc(x.id)}" ${String(x.id) === p.aliment ? 'selected' : ''}>${esc(x.nom)}${x.autre ? ' (autre élevage)' : ''}</option>`).join('') : ''}</select></div>
+                <select data-rs="aliment" data-i="${i}" data-j="${j}" style="${st}${faux(i, j, 'aliment')}" ${a ? '' : 'disabled'}><option value="">${a ? "Choisis l'aliment" : "L'atelier d'abord"}</option>${a ? a.aliments.map((x) => `<option value="${esc(x.id)}" ${String(x.id) === p.aliment ? 'selected' : ''}>${esc(x.nom)}${x.autre ? ' (autre élevage)' : ''}</option>`).join('') : ''}</select>${dit(p, 'aliment')}</div>
               <div style="flex:0 1 92px"><div style="font-size:11px;color:var(--textm);margin-bottom:3px">${l.poids_sac === 1 ? 'Kilos' : 'Sacs'}</div>
-                <input data-rs="sacs" data-i="${i}" data-j="${j}" type="text" inputmode="decimal" value="${esc(p.sacs)}" style="${st};text-align:center;font-weight:700${faux(i, j, 'sacs')}"></div>
-              ${l.parts.length > 1 ? `<button type="button" data-rs="oter" data-i="${i}" data-j="${j}" class="btn btn-out" style="min-height:40px;padding:0 12px" title="Enlever">✕</button>` : ''}
+                <input data-rs="sacs" data-i="${i}" data-j="${j}" type="text" inputmode="decimal" value="${esc(p.sacs)}" style="${st};text-align:center;font-weight:700${faux(i, j, 'sacs')}">${dit(p, 'sacs')}</div>
+              ${l.parts.length > 1 ? `<button type="button" data-rs="oter" data-i="${i}" data-j="${j}" class="btn btn-out" style="min-height:40px;padding:0 12px;margin-top:17px" title="Enlever">✕</button>` : ''}
             </div>
             ${a ? `<div style="font-size:12px;color:var(--textm);margin-top:5px">${a.techniciens.length ? `À confirmer par <b>${esc(a.techniciens.map((t) => t.nom).join(' ou '))}</b>` : '<span style="color:var(--red)">Aucun technicien n\'est désigné pour cet atelier : le patron confirmera lui-même.</span>'}</div>
               ${a.aliments.length ? '' : '<div style="font-size:12px;color:var(--red);margin-top:3px">La liste d\'aliments de la ferme est vide : laisse le patron répartir.</div>'}` : ''}
@@ -88,7 +122,8 @@
       const el = ev.target, q = el.dataset && el.dataset.rs; if (!q) return;
       const { l, p } = de(el); box._rs.rouge = [];
       if (q === 'poids') { const av = l.poids_sac; l.poids_sac = Number(el.value); l.parts.forEach((x) => { if (num(x.sacs) > 0) x.sacs = nb(num(x.sacs) * av / l.poids_sac); }); }
-      if (q === 'cle') { p.cle = el.value; p.aliment = ''; const reste = r2((l.ligne.kg - placeKg(l)) / l.poids_sac); if (p.cle && !String(p.sacs).trim() && reste > 0) p.sacs = nb(reste); }
+      if (p && p.auto) p.auto[q] = 0;
+      if (q === 'cle') { p.cle = el.value; const al = devinerAliment(l.ligne.formule, box._rs.ateliers.find((x) => x.cle === p.cle)); p.aliment = al ? String(al.id) : ''; p.auto = Object.assign({}, p.auto, { cle: 0, aliment: al ? 1 : 0 }); const reste = r2((l.ligne.kg - placeKg(l)) / l.poids_sac); if (p.cle && !String(p.sacs).trim() && reste > 0) p.sacs = nb(reste); }
       if (q === 'aliment') p.aliment = el.value;
       if (q === 'sacs') p.sacs = el.value.trim();
       dessiner(box);
@@ -96,6 +131,7 @@
     box.addEventListener('input', (ev) => {   // le reste suit pendant la frappe, sans redessiner sous les doigts
       const el = ev.target; if (!el.dataset || el.dataset.rs !== 'sacs') return;
       const { l, p } = de(el); p.sacs = el.value.trim();
+      if (p.auto && p.auto.sacs) { p.auto.sacs = 0; const m = el.parentNode.querySelector('[data-rs-auto]'); if (m) m.remove(); }
       const z = box.querySelector(`[data-rs-reste="${el.dataset.i}"]`), reste = r2(l.ligne.kg - placeKg(l)), juste = Math.abs(reste) <= 0.01;
       z.style.color = juste ? 'var(--green)' : 'var(--red)';
       z.textContent = juste ? `✓ ${sacs(l.ligne.kg / l.poids_sac, l.poids_sac)} placés` : reste > 0 ? `Reste ${sacs(reste / l.poids_sac, l.poids_sac)} à placer` : `${sacs(-reste / l.poids_sac, l.poids_sac)} de trop`;
@@ -119,9 +155,9 @@
       const { E, ateliers } = box._rs;
       return E.map((l) => `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800">🌾 ${esc(l.ligne.formule)} : ${sacs(l.ligne.kg / l.poids_sac, l.poids_sac)}${l.poids_sac === 1 ? '' : ` de ${nb(l.poids_sac)} kg`}</div>
         ${l.parts.map((p) => { const a = ateliers.find((x) => x.cle === p.cle) || { nom: '', techniciens: [], aliments: [] }, al = a.aliments.find((x) => String(x.id) === p.aliment) || {};
-          return `<div style="margin-top:6px;font-size:13px"><b>${sacs(num(p.sacs), l.poids_sac)}</b> pour <b>${esc(a.nom)}</b>, en « ${esc(al.nom || '')} »<div style="font-size:12px;color:var(--textm)">${a.techniciens.length ? 'À confirmer par ' + esc(a.techniciens.map((t) => t.nom).join(' ou ')) : 'À confirmer par le patron'}</div></div>`; }).join('')}</div>`).join('');
+          return `<div style="margin-top:6px;font-size:13px"><b>${sacs(num(p.sacs), l.poids_sac)}</b> pour <b>${esc(a.nom)}</b>, en « ${esc(al.nom || '')} »<div style="font-size:12px;color:var(--textm)">${a.techniciens.length ? 'À confirmer par ' + esc(a.techniciens.map((t) => t.nom).join(' ou ')) : 'À confirmer par le patron'}</div>${p.auto && (p.auto.cle || p.auto.aliment) ? `<div style="font-size:12px;font-weight:700;color:var(--goldd)">${p.auto.cle && p.auto.aliment ? 'Atelier et aliment proposés' : p.auto.cle ? 'Atelier proposé' : 'Aliment proposé'} par l'appli : vérifie.</div>` : ''}</div>`; }).join('')}</div>`).join('');
     },
-    _pur: { poidsPossibles, etatInitial, verifier, norm },
+    _pur: { devinerAtelier, devinerAliment, poidsPossibles, etatInitial, verifier, norm },
   };
   racine.RepSadari = RepSadari;
   if (typeof module !== 'undefined' && module.exports) module.exports = RepSadari;
