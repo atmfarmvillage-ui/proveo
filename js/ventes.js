@@ -1961,6 +1961,7 @@ async function saveVente(){
   // Afficher bloc d'actions (Imprimer + WhatsApp) sous le formulaire
   const clientFinal = GP_CLIENTS.find(c=>c.id===clientId) || client;
   afficherActionsApresVente({...vente, lignes: lignes_a_insert}, clientFinal, total, remis, paye, monnaie);
+  if(typeof agxApresVente==='function') agxApresVente({...vente, lignes: lignes_a_insert}, clientFinal);
 
   // AUTO-OUVRIR WHATSAPP avec message adapté (nouveau client → + carte fidélité)
   const reste = Math.max(0, total - paye);
@@ -2433,12 +2434,14 @@ async function renderVentes(){
         ${v.statut_paiement!=='paye'?`<button class="btn btn-g btn-sm" onclick="ouvrirPaiementVente('${v.id}')" title="Encaisser un paiement" style="padding:4px 7px">💳</button>`:''}
         <button class="btn btn-out btn-sm" onclick="envoyerWAVente('${v.id}')" title="WhatsApp" style="color:#25D366;border-color:rgba(37,211,102,.3);padding:4px 7px">📲</button>
         <button class="btn btn-print btn-sm" onclick="imprimerVente('${encodeURIComponent(JSON.stringify(v)).replace(/'/g, '%27')}')">🖨️</button>
+        ${typeof agxBoutonVente==='function'?agxBoutonVente(v):''}
         ${(typeof canModify==='function' ? canModify(v) : GP_ROLE==='admin')?`
           <button class="btn btn-out btn-sm" onclick="ouvrirModifierVente('${v.id}')" title="${GP_ROLE==='admin'?'Modifier':'Modifier — pendant 24 h après ta saisie'}" style="padding:4px 7px">✏️</button>
           <button class="btn btn-red btn-sm" onclick="supprimerVente('${v.id}')" title="${GP_ROLE==='admin'?'Supprimer':'Supprimer — pendant 24 h après ta saisie'}" style="padding:4px 7px">✕</button>
         `:''}
       </td>
     </tr>`).join('')}</tbody></table>`:`<div style="color:var(--textm);font-size:12px;padding:10px">Aucune vente ${r.label}.</div>`;
+  if(typeof agxMajBoutons==='function') agxMajBoutons();
 }
 
 async function updateVentesKPIs(){
@@ -3625,6 +3628,8 @@ async function supprimerVente(id){
     notify(_m,'r'); try{ alert('⚠️ '+_m); }catch(_){}
     await renderVentes(); return;
   }
+
+  if(typeof agxSuivre==='function') agxSuivre(id);   // vente envoyée dans AGRI-X : la ferme suit
 
   // 5. Audit log
   try{

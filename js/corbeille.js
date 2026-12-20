@@ -192,6 +192,7 @@ async function restaurerVente(id){
     });
   }catch(e){ console.warn('audit log', e); }
 
+  if(typeof agxSuivre==='function') agxSuivre(id);
   await renderCorbeille();
   notify('Vente restaurée — impacts ré-appliqués ✓','gold');
 }
