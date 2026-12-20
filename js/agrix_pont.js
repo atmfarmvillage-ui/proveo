@@ -28,20 +28,21 @@ async function _agxSuivi(frais) {
   _AGX_SUIVI.d = await _agxAppel('clients'); _AGX_SUIVI.quand = Date.now();
   return _AGX_SUIVI.d;
 }
+const _agxConnu = (d, id, nom) => (d.clients || []).includes(id) || (d.noms || []).includes(RepSadari._pur.norm(nom));   // déjà relié, ou même nom qu'une ferme
 function agxBoutonVente(v) {
   if (!v || !v.client_id) return '';
-  return `<button class="btn btn-out btn-sm agx-btn" data-v="${_agxEsc(v.id)}" data-c="${_agxEsc(v.client_id)}" onclick="agxOuvrir('${_agxEsc(v.id)}')" title="Envoyer dans AGRI-X" style="display:none;padding:4px 7px">🌾</button>`;
+  return `<button class="btn btn-out btn-sm agx-btn" data-v="${_agxEsc(v.id)}" data-c="${_agxEsc(v.client_id)}" data-n="${_agxEsc(v.client_nom)}" onclick="agxOuvrir('${_agxEsc(v.id)}')" title="Envoyer dans AGRI-X" style="display:none;padding:4px 7px">🌾</button>`;
 }
 const _AGX_ETATS = { attente_accord: ['🌾 attend le patron', 'var(--gold)'], a_repartir: ['🌾 patron répartit', 'var(--gold)'], envoyee: ['🌾 envoyé', 'var(--green)'], gardee: ['🌾 envoyé', 'var(--green)'],
   annulation_a_decider: ['🌾 à décider', 'var(--red)'], refusee: ['🌾 refusé', 'var(--red)'], annulee: ['🌾 pas envoyé', 'var(--textm)'] };
 async function agxMajBoutons(frais) {
   const liste = document.getElementById('ventes-liste'); if (!liste || !liste.querySelector('.agx-btn')) return;
-  let d; try { d = await _agxSuivi(frais); } catch (e) { console.warn('[AGRI-X]', e && e.message); return; }
+  const dire = (t) => { let z = document.getElementById('agx-souci'); if (!z && t) { z = document.createElement('div'); z.id = 'agx-souci'; z.style.cssText = 'color:var(--red);font-size:12px;margin:0 0 8px'; liste.parentNode.insertBefore(z, liste); } if (z) z.textContent = t; };
+  let d; try { d = await _agxSuivi(frais); dire(''); } catch (e) { dire('🌾 Envoi vers AGRI-X indisponible : ' + ((e && e.message) || e)); return; }
   if (!d.ouvert) return;   // aucune ferme reliée : l'écran des ventes reste comme avant
-  const connus = new Set(d.clients || []);
   liste.querySelectorAll('.agx-btn').forEach((b) => {
     const st = (d.ventes || {})[b.dataset.v], e = _AGX_ETATS[st];
-    b.style.display = st || connus.has(b.dataset.c) || _AGX_SUIVI.tout ? '' : 'none';
+    b.style.display = st || _agxConnu(d, b.dataset.c, b.dataset.n) || _AGX_SUIVI.tout ? '' : 'none';
     b.textContent = e ? e[0] : '🌾 AGRI-X'; b.style.color = e ? e[1] : ''; b.style.borderColor = e ? e[1] : '';
   });
   if (!document.getElementById('agx-tout')) {
@@ -59,7 +60,7 @@ async function agxApresVente(vente, client) {
   let d; try { d = await _agxSuivi(); } catch (e) { console.warn('[AGRI-X]', e && e.message); return; }
   const bloc = document.getElementById('vt-post-vente');
   if (!d.ouvert || !bloc || (window._lastVenteData || {}).id !== vente.id || document.getElementById('post-vente-agrix')) return;
-  const connu = (d.clients || []).includes(client.id), z = document.createElement('button');
+  const connu = _agxConnu(d, client.id, client.nom), z = document.createElement('button');
   z.id = 'post-vente-agrix'; z.type = 'button'; z.onclick = () => agxOuvrir(vente.id);
   z.style.cssText = connu ? 'width:100%;min-height:46px;margin-top:8px;border-radius:8px;cursor:pointer;font-weight:800;font-size:14px;background:var(--g4);color:#fff;border:none;font-family:inherit'
     : 'width:100%;min-height:36px;margin-top:8px;cursor:pointer;font-size:12px;background:none;border:none;color:var(--textm);text-decoration:underline;font-family:inherit';
