@@ -56,13 +56,41 @@
     }
     return { ligne, poids, poids_sac: ps, parts, propose: bons.length > 0, deja: false };
   }
+  // 24/12 : un produit véto va à UN atelier, ou à toute la ferme. Proposé comme la dernière fois, jamais deviné.
+  function etatVeto(ligne, propositions, ateliers) {
+    const p = (propositions || {})[norm(ligne.formule)], ok = p && p.cle && ateliers.some((a) => a.cle === p.cle);
+    return { ligne, veto: true, cle: ok ? p.cle : '', propose: !!ok, deja: false };
+  }
+  function infoVeto(l) {
+    const j = (d) => String(d || '').split('-').reverse().join('/');
+    const lots = (l.lots || []).map((x) => `${x.numero_lot ? 'lot ' + x.numero_lot : 'lot sans numéro'}${x.date_peremption ? ', périme le ' + j(x.date_peremption) : ', sans date'}`).join(' ; ');
+    if (l.materiel) return lots;
+    const d = (x) => (x === null || x === undefined ? 'pas connu' : x === 0 ? 'aucun' : `${x} j`);
+    return [lots, `délai viande : ${d(l.delai_viande_j)}, œufs : ${d(l.delai_oeufs_j)}`].filter(Boolean).join(' · ');
+  }
+  const qteVeto = (l) => `${nb(l.qte)} ${esc(l.unite || 'unité')}`;
+  function carteVeto(l, i, ateliers) {
+    const a = ateliers.find((x) => x.cle === l.cle), bande = ateliers.filter((x) => x.type === 'bande'), esp = ateliers.filter((x) => x.type !== 'bande');
+    const opt = (x) => `<option value="${esc(x.cle)}" ${x.cle === l.cle ? 'selected' : ''}>${esc(x.nom)}${x.type === 'bande' ? ' (' + esc(x.genre) + ')' : ''}</option>`;
+    const info = infoVeto(l.ligne);
+    return `<div style="border:1px solid var(--border2);border-radius:10px;padding:12px;margin-bottom:10px">
+      <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><div style="font-weight:800;font-size:14px">${l.ligne.materiel ? '🧰' : '💊'} ${esc(l.ligne.formule)}</div><div style="font-weight:700;font-size:13px">${qteVeto(l.ligne)}</div></div>
+      ${info ? `<div style="font-size:12px;color:var(--textm);margin-top:4px">${esc(info)}</div>` : ''}
+      <label style="display:flex;align-items:center;gap:8px;margin:8px 0 0;font-size:13px;text-transform:none;letter-spacing:normal;cursor:pointer"><input type="checkbox" data-rs="deja" data-i="${i}" ${l.deja ? 'checked' : ''} style="width:20px;height:20px;min-height:0;margin:0"> Déjà dans AGRI-X (saisi à la main) : ne pas l'envoyer</label>
+      ${l.deja ? `<div style="font-size:13px;color:var(--textm);margin-top:6px">Ce produit ne partira pas : ni confirmation, ni dépense. Décoche si tu t'es trompée.</div>` : `
+      <div style="margin-top:10px"><div style="font-size:11px;color:var(--textm);margin-bottom:3px">Pour qui ?</div>
+        <select data-rs="vcle" data-i="${i}" style="width:100%;min-height:40px;box-sizing:border-box"><option value="" ${l.cle ? '' : 'selected'}>Toute la ferme (tous les techniciens le voient)</option>${bande.length ? `<optgroup label="Volaille">${bande.map(opt).join('')}</optgroup>` : ''}${esp.length ? `<optgroup label="Élevages">${esp.map(opt).join('')}</optgroup>` : ''}</select>
+        ${l.propose ? `<div style="font-size:11px;font-weight:700;color:var(--goldd);margin-top:3px">proposé comme la dernière fois, vérifie</div>` : ''}
+        <div style="font-size:12px;color:var(--textm);margin-top:5px">${a ? (a.techniciens.length ? `À confirmer par <b>${esc(a.techniciens.map((t) => t.nom).join(' ou '))}</b>` : 'Aucun technicien désigné pour cet atelier : le patron confirmera.') : 'N\'importe quel technicien de la ferme pourra confirmer.'}</div></div>`}
+    </div>`;
+  }
   const placeKg = (l) => l.parts.reduce((t, p) => t + (num(p.sacs) > 0 ? num(p.sacs) : 0) * l.poids_sac, 0);
 
   // Pur : ce qui manque, champ par champ.
   function verifier(E, ateliers) {
     const erreurs = [];
     E.forEach((l, i) => {
-      if (l.deja) return;   // déjà saisi à la main dans AGRI-X : rien à placer
+      if (l.deja || l.veto) return;   // déjà saisi à la main, ou produit véto (toute la ferme est un choix valable) : rien à placer
       const vus = {};
       l.parts.forEach((p, j) => {
         const a = ateliers.find((x) => x.cle === p.cle);
@@ -87,6 +115,7 @@
     const dit = (p, c) => (p.auto && p.auto[c] ? '<div data-rs-auto="' + c + '" style="font-size:11px;font-weight:700;color:var(--goldd);margin-top:3px">' + (c === 'sacs' ? 'proposé' : 'proposé, vérifie') + '</div>' : '');
     const st = 'width:100%;min-height:40px;box-sizing:border-box';
     box.innerHTML = E.map((l, i) => {
+      if (l.veto) return carteVeto(l, i, ateliers);
       const total = l.ligne.kg / l.poids_sac, reste = r2(l.ligne.kg - placeKg(l)), juste = Math.abs(reste) <= 0.01;
       return `<div style="border:1px solid var(--border2);border-radius:10px;padding:12px;margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -120,11 +149,12 @@
   }
   function brancher(box) {
     if (box._rsPret) return; box._rsPret = true;
-    const de = (el) => { const l = box._rs.E[Number(el.dataset.i)]; return { l, p: l.parts[Number(el.dataset.j)] }; };
+    const de = (el) => { const l = box._rs.E[Number(el.dataset.i)]; return { l, p: (l.parts || [])[Number(el.dataset.j)] }; };
     box.addEventListener('change', (ev) => {
       const el = ev.target, q = el.dataset && el.dataset.rs; if (!q) return;
       const { l, p } = de(el); box._rs.rouge = [];
       if (q === 'deja') { l.deja = el.checked; dessiner(box); return; }
+      if (q === 'vcle') { l.cle = el.value; l.propose = false; dessiner(box); return; }
       if (q === 'poids') { const av = l.poids_sac; l.poids_sac = Number(el.value); l.parts.forEach((x) => { if (num(x.sacs) > 0) x.sacs = nb(num(x.sacs) * av / l.poids_sac); }); }
       if (p && p.auto) p.auto[q] = 0;
       if (q === 'cle') { p.cle = el.value; const al = devinerAliment(l.ligne.formule, box._rs.ateliers.find((x) => x.cle === p.cle)); p.aliment = al ? String(al.id) : ''; p.auto = Object.assign({}, p.auto, { cle: 0, aliment: al ? 1 : 0 }); const reste = r2((l.ligne.kg - placeKg(l)) / l.poids_sac); if (p.cle && !String(p.sacs).trim() && reste > 0) p.sacs = nb(reste); }
@@ -148,20 +178,21 @@
     });
   }
   const RepSadari = {
-    ouvrir(box, { lignes, ateliers, propositions }) { box._rs = { E: (lignes || []).map((l) => etatInitial(l, propositions, ateliers || [])), ateliers: ateliers || [], rouge: [] }; brancher(box); dessiner(box); },
+    ouvrir(box, { lignes, ateliers, propositions }) { box._rs = { E: (lignes || []).map((l) => (l.genre === 'veto' ? etatVeto(l, propositions, ateliers || []) : etatInitial(l, propositions, ateliers || []))), ateliers: ateliers || [], rouge: [] }; brancher(box); dessiner(box); },
     lire(box) {
       const { E, ateliers } = box._rs, erreurs = verifier(E, ateliers);
       box._rs.rouge = erreurs; dessiner(box);
-      return { ok: !erreurs.length, erreurs: erreurs.filter((e, k) => erreurs.findIndex((x) => x.i === e.i) === k).map((e) => e.msg), lignes: E.map((l) => l.deja ? { ligne_id: l.ligne.id, deja: true } : ({ ligne_id: l.ligne.id, poids_sac: l.poids_sac, parts: l.parts.map((p) => ({ cle: p.cle, aliment: p.aliment, sacs: num(p.sacs) })) })), deja: E.filter((l) => l.deja).map((l) => String(l.ligne.id)) };
+      return { ok: !erreurs.length, erreurs: erreurs.filter((e, k) => erreurs.findIndex((x) => x.i === e.i) === k).map((e) => e.msg), lignes: E.map((l) => l.deja ? { ligne_id: l.ligne.id, deja: true } : l.veto ? { ligne_id: l.ligne.id, cle: l.cle } : ({ ligne_id: l.ligne.id, poids_sac: l.poids_sac, parts: l.parts.map((p) => ({ cle: p.cle, aliment: p.aliment, sacs: num(p.sacs) })) })), deja: E.filter((l) => l.deja).map((l) => String(l.ligne.id)) };
     },
     // Le résumé à relire avant d'envoyer.
     resume(box) {
       const { E, ateliers } = box._rs;
-      return E.map((l) => l.deja ? `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800;color:var(--textm)">🌾 ${esc(l.ligne.formule)} : déjà dans AGRI-X, pas envoyé</div></div>` : `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800">🌾 ${esc(l.ligne.formule)} : ${sacs(l.ligne.kg / l.poids_sac, l.poids_sac)}${l.poids_sac === 1 ? '' : ` de ${nb(l.poids_sac)} kg`}</div>
+      return E.map((l) => l.veto && !l.deja ? (() => { const a = ateliers.find((x) => x.cle === l.cle), info = infoVeto(l.ligne);
+          return `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800">${l.ligne.materiel ? '🧰' : '💊'} ${esc(l.ligne.formule)} : ${qteVeto(l.ligne)}</div><div style="margin-top:6px;font-size:13px">pour <b>${a ? esc(a.nom) : 'toute la ferme'}</b>${info ? `<div style="font-size:12px;color:var(--textm)">${esc(info)}</div>` : ''}</div></div>`; })() : l.deja ? `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800;color:var(--textm)">🌾 ${esc(l.ligne.formule)} : déjà dans AGRI-X, pas envoyé</div></div>` : `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800">🌾 ${esc(l.ligne.formule)} : ${sacs(l.ligne.kg / l.poids_sac, l.poids_sac)}${l.poids_sac === 1 ? '' : ` de ${nb(l.poids_sac)} kg`}</div>
         ${l.parts.map((p) => { const a = ateliers.find((x) => x.cle === p.cle) || { nom: '', techniciens: [], aliments: [] }, al = a.aliments.find((x) => String(x.id) === p.aliment) || {};
           return `<div style="margin-top:6px;font-size:13px"><b>${sacs(num(p.sacs), l.poids_sac)}</b> pour <b>${esc(a.nom)}</b>, en « ${esc(al.nom || '')} »<div style="font-size:12px;color:var(--textm)">${a.techniciens.length ? 'À confirmer par ' + esc(a.techniciens.map((t) => t.nom).join(' ou ')) : 'À confirmer par le patron'}</div>${p.auto && (p.auto.cle || p.auto.aliment) ? `<div style="font-size:12px;font-weight:700;color:var(--goldd)">${p.auto.cle && p.auto.aliment ? 'Atelier et aliment proposés' : p.auto.cle ? 'Atelier proposé' : 'Aliment proposé'} par l'appli : vérifie.</div>` : ''}</div>`; }).join('')}</div>`).join('');
     },
-    _pur: { devinerAtelier, devinerAliment, poidsPossibles, etatInitial, verifier, norm },
+    _pur: { etatVeto, infoVeto, devinerAtelier, devinerAliment, poidsPossibles, etatInitial, verifier, norm },
   };
   racine.RepSadari = RepSadari;
   if (typeof module !== 'undefined' && module.exports) module.exports = RepSadari;

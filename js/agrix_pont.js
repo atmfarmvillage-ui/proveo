@@ -100,10 +100,11 @@ async function agxOuvrir(venteId) {
   const { vente, livraison } = _AGX.etat;
   if (livraison && !['annulee', 'refusee'].includes(livraison.statut)) return _agxMontrerEtat();
   if (vente.supprimee) return _agxFenetre('🌾 Envoyer dans AGRI-X', 'Cette vente est supprimée.');
-  if (!vente.lignes.length) return _agxFenetre('🌾 Envoyer dans AGRI-X', "Il n'y a pas d'aliment dans cette vente. Pour le moment, seul l'aliment part dans AGRI-X.");
+  if (!vente.lignes.length) return _agxFenetre('🌾 Envoyer dans AGRI-X', "Il n'y a ni aliment ni produit vétérinaire dans cette vente : rien ne part dans AGRI-X.");
   // Le poids des sacs : celui de la vente si on vient de la faire, sinon celui de la formule. Elle peut le changer.
   const V = (window._lastVenteData || {}).id === venteId ? (window._lastVenteData.lignes || []) : [];
   vente.lignes.forEach((l) => {
+    if (l.genre === 'veto') return;   // 24/12 : un produit véto n'a pas de sac
     const x = V.find((y) => y.formule_nom === l.formule && Number(y.quantite) === l.kg);
     const p = x && Number(x.nb_sacs) > 0 ? l.kg / Number(x.nb_sacs) : (typeof GP_POIDS_SAC_VENTE !== 'undefined' ? Number(GP_POIDS_SAC_VENTE[l.formule]) : 0);
     if (p > 0) l.poids_sac = Math.round(p * 100) / 100;
@@ -112,7 +113,7 @@ async function agxOuvrir(venteId) {
 }
 function _agxVenteTexte() {
   const v = _AGX.etat.vente;
-  return `<div style="font-size:13px;color:var(--textm)">Vente du ${_agxJour(v.date)} à <b style="color:var(--text)">${_agxEsc(v.client)}</b> : ${v.lignes.map((l) => `${_agxEsc(l.formule)} ${_agxNb(l.kg)} kg`).join(' · ')}</div>
+  return `<div style="font-size:13px;color:var(--textm)">Vente du ${_agxJour(v.date)} à <b style="color:var(--text)">${_agxEsc(v.client)}</b> : ${v.lignes.map((l) => (l.genre === 'veto' ? `${_agxEsc(l.formule)} ${_agxNb(l.qte)} ${_agxEsc(l.unite || 'unité')}` : `${_agxEsc(l.formule)} ${_agxNb(l.kg)} kg`)).join(' · ')}</div>
     ${v.autres ? `<div style="font-size:12px;color:var(--gold);margin-top:4px">Les autres produits de cette vente ne partent pas dans AGRI-X.</div>` : ''}`;
 }
 
