@@ -54,7 +54,7 @@
       const a = devinerAtelier(ligne.formule, ateliers), al = a && devinerAliment(ligne.formule, a);
       parts = [a ? { cle: a.cle, aliment: al ? String(al.id) : '', sacs: nb(ligne.kg / ps), auto: { cle: 1, aliment: al ? 1 : 0, sacs: 1 } } : { cle: '', aliment: '', sacs: '' }];
     }
-    return { ligne, poids, poids_sac: ps, parts, propose: bons.length > 0 };
+    return { ligne, poids, poids_sac: ps, parts, propose: bons.length > 0, deja: false };
   }
   const placeKg = (l) => l.parts.reduce((t, p) => t + (num(p.sacs) > 0 ? num(p.sacs) : 0) * l.poids_sac, 0);
 
@@ -62,6 +62,7 @@
   function verifier(E, ateliers) {
     const erreurs = [];
     E.forEach((l, i) => {
+      if (l.deja) return;   // déjà saisi à la main dans AGRI-X : rien à placer
       const vus = {};
       l.parts.forEach((p, j) => {
         const a = ateliers.find((x) => x.cle === p.cle);
@@ -93,6 +94,8 @@
           <label style="display:flex;align-items:center;gap:6px;font-size:12px;text-transform:none;letter-spacing:normal;margin:0"><span>${nb(l.ligne.kg)} kg en</span>
             <select data-rs="poids" data-i="${i}" style="min-height:36px;width:auto">${l.poids.map((p) => `<option value="${p}" ${p === l.poids_sac ? 'selected' : ''}>${p === 1 ? 'vrac (au kilo)' : `${nb(l.ligne.kg / p)} sac${l.ligne.kg / p > 1 ? 's' : ''} de ${nb(p)} kg`}</option>`).join('')}</select></label>
         </div>
+        <label style="display:flex;align-items:center;gap:8px;margin:8px 0 0;font-size:13px;text-transform:none;letter-spacing:normal;cursor:pointer"><input type="checkbox" data-rs="deja" data-i="${i}" ${l.deja ? 'checked' : ''} style="width:20px;height:20px;min-height:0;margin:0"> Déjà dans AGRI-X (saisi à la main) : ne pas l'envoyer</label>
+        ${l.deja ? `<div style="font-size:13px;color:var(--textm);margin-top:6px">Cet aliment ne partira pas : ni sacs à confirmer, ni dépense. Décoche si tu t'es trompée.</div></div>` : `
         ${l.propose ? `<div style="font-size:12px;color:var(--goldd);font-weight:700;margin-top:6px">Proposé comme la dernière fois : vérifie avant d'envoyer.</div>` : ''}
         ${l.parts.map((p, j) => {
           const a = ateliers.find((x) => x.cle === p.cle), bande = ateliers.filter((x) => x.type === 'bande'), esp = ateliers.filter((x) => x.type !== 'bande');
@@ -113,7 +116,7 @@
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px">
           <button type="button" data-rs="plus" data-i="${i}" class="btn btn-out" style="min-height:36px;padding:0 12px;font-size:12px">➕ Partager avec un autre atelier</button>
           <div data-rs-reste="${i}" style="font-size:13px;font-weight:800;color:${juste ? 'var(--green)' : 'var(--red)'}">${juste ? `✓ ${sacs(total, l.poids_sac)} placés` : reste > 0 ? `Reste ${sacs(reste / l.poids_sac, l.poids_sac)} à placer` : `${sacs(-reste / l.poids_sac, l.poids_sac)} de trop`}</div>
-        </div></div>`; }).join('');
+        </div></div>`}`; }).join('');
   }
   function brancher(box) {
     if (box._rsPret) return; box._rsPret = true;
@@ -121,6 +124,7 @@
     box.addEventListener('change', (ev) => {
       const el = ev.target, q = el.dataset && el.dataset.rs; if (!q) return;
       const { l, p } = de(el); box._rs.rouge = [];
+      if (q === 'deja') { l.deja = el.checked; dessiner(box); return; }
       if (q === 'poids') { const av = l.poids_sac; l.poids_sac = Number(el.value); l.parts.forEach((x) => { if (num(x.sacs) > 0) x.sacs = nb(num(x.sacs) * av / l.poids_sac); }); }
       if (p && p.auto) p.auto[q] = 0;
       if (q === 'cle') { p.cle = el.value; const al = devinerAliment(l.ligne.formule, box._rs.ateliers.find((x) => x.cle === p.cle)); p.aliment = al ? String(al.id) : ''; p.auto = Object.assign({}, p.auto, { cle: 0, aliment: al ? 1 : 0 }); const reste = r2((l.ligne.kg - placeKg(l)) / l.poids_sac); if (p.cle && !String(p.sacs).trim() && reste > 0) p.sacs = nb(reste); }
@@ -148,12 +152,12 @@
     lire(box) {
       const { E, ateliers } = box._rs, erreurs = verifier(E, ateliers);
       box._rs.rouge = erreurs; dessiner(box);
-      return { ok: !erreurs.length, erreurs: erreurs.filter((e, k) => erreurs.findIndex((x) => x.i === e.i) === k).map((e) => e.msg), lignes: E.map((l) => ({ ligne_id: l.ligne.id, poids_sac: l.poids_sac, parts: l.parts.map((p) => ({ cle: p.cle, aliment: p.aliment, sacs: num(p.sacs) })) })) };
+      return { ok: !erreurs.length, erreurs: erreurs.filter((e, k) => erreurs.findIndex((x) => x.i === e.i) === k).map((e) => e.msg), lignes: E.map((l) => l.deja ? { ligne_id: l.ligne.id, deja: true } : ({ ligne_id: l.ligne.id, poids_sac: l.poids_sac, parts: l.parts.map((p) => ({ cle: p.cle, aliment: p.aliment, sacs: num(p.sacs) })) })), deja: E.filter((l) => l.deja).map((l) => String(l.ligne.id)) };
     },
     // Le résumé à relire avant d'envoyer.
     resume(box) {
       const { E, ateliers } = box._rs;
-      return E.map((l) => `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800">🌾 ${esc(l.ligne.formule)} : ${sacs(l.ligne.kg / l.poids_sac, l.poids_sac)}${l.poids_sac === 1 ? '' : ` de ${nb(l.poids_sac)} kg`}</div>
+      return E.map((l) => l.deja ? `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800;color:var(--textm)">🌾 ${esc(l.ligne.formule)} : déjà dans AGRI-X, pas envoyé</div></div>` : `<div style="padding:10px 0;border-bottom:1px solid var(--border)"><div style="font-weight:800">🌾 ${esc(l.ligne.formule)} : ${sacs(l.ligne.kg / l.poids_sac, l.poids_sac)}${l.poids_sac === 1 ? '' : ` de ${nb(l.poids_sac)} kg`}</div>
         ${l.parts.map((p) => { const a = ateliers.find((x) => x.cle === p.cle) || { nom: '', techniciens: [], aliments: [] }, al = a.aliments.find((x) => String(x.id) === p.aliment) || {};
           return `<div style="margin-top:6px;font-size:13px"><b>${sacs(num(p.sacs), l.poids_sac)}</b> pour <b>${esc(a.nom)}</b>, en « ${esc(al.nom || '')} »<div style="font-size:12px;color:var(--textm)">${a.techniciens.length ? 'À confirmer par ' + esc(a.techniciens.map((t) => t.nom).join(' ou ')) : 'À confirmer par le patron'}</div>${p.auto && (p.auto.cle || p.auto.aliment) ? `<div style="font-size:12px;font-weight:700;color:var(--goldd)">${p.auto.cle && p.auto.aliment ? 'Atelier et aliment proposés' : p.auto.cle ? 'Atelier proposé' : 'Aliment proposé'} par l'appli : vérifie.</div>` : ''}</div>`; }).join('')}</div>`).join('');
     },

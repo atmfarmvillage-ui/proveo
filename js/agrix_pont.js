@@ -161,14 +161,14 @@ function agxRelire(mode) {
   const box = document.getElementById('agx-rep'), v = _AGX.etat.vente; let partage;
   if (mode !== 'patron') {
     const r = RepSadari.lire(box); if (!r.ok) { _agxErr(r.erreurs.join(' · ')); return; }
-    _AGX.lignes = r.lignes; partage = RepSadari.resume(box);
+    _AGX.lignes = r.lignes; _AGX.deja = r.deja; partage = RepSadari.resume(box);
   } else partage = `<div style="padding:10px 0;border-bottom:1px solid var(--border);font-size:13px"><b>Le patron répartit lui-même.</b> Il reçoit un message sur WhatsApp.</div>`;
   _AGX.mode = mode === 'patron' ? 'patron' : 'reparti';
   const reste = Math.max(0, v.total - v.paye);
   _AGX.partage = box;   // gardé tel quel : « Corriger » retrouve ses choix
   _agxFenetre('🌾 Relis avant d’envoyer', `<div style="font-size:14px">Ferme : <b>${_agxEsc(_AGX.ferme.nom)}</b>${_AGX.ferme.proprio ? ' · ' + _agxEsc(_AGX.ferme.proprio) : ''}</div>
     <div style="margin-top:4px">${_agxVenteTexte()}</div>${partage}
-    <div style="font-size:13px;padding-top:10px">Dépense dans AGRI-X : <b>${_agxF(v.lignes.reduce((t, l) => t + l.montant, 0))}</b><br>Vente : ${_agxF(v.total)}, payé ${_agxF(v.paye)}${reste > 0 ? `, <b style="color:var(--red)">reste ${_agxF(reste)}</b>` : ''}</div>`,
+    <div style="font-size:13px;padding-top:10px">Dépense dans AGRI-X : <b>${_agxF(v.lignes.filter((l) => mode === 'patron' || !(_AGX.deja || []).includes(String(l.id))).reduce((t, l) => t + l.montant, 0))}</b><br>Vente : ${_agxF(v.total)}, payé ${_agxF(v.paye)}${reste > 0 ? `, <b style="color:var(--red)">reste ${_agxF(reste)}</b>` : ''}</div>`,
     _agxBtn('agxEnvoyer(this)', '✓ Envoyer dans AGRI-X') + _agxBtn('agxCorriger()', 'Corriger', 'btn-out'));
 }
 function agxCorriger() { const b = _AGX.partage; _agxEtapePartage(); const n = document.getElementById('agx-rep'); if (b && n) n.replaceWith(b); }
