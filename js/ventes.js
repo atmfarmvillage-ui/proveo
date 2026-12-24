@@ -1088,6 +1088,7 @@ async function _appliquerDeductionStock(lignes, pdvStock, refVente, opts){
     ? _normFormule(s)
     : String(s||'').trim().toLowerCase().replace(/\s+/g,' ');
   pdvStock = pdvStock || 'Production';
+  const lotsVeto = {};   // 24/12 : les lots véto sortis, gardés sur la ligne de vente
   for(const l of (lignes||[])){
     const tp = l.type_produit || 'formule';
     if(tp==='ferme'){
@@ -1097,7 +1098,10 @@ async function _appliquerDeductionStock(lignes, pdvStock, refVente, opts){
     }
     if(tp==='prestation') continue;
     if(tp==='veto'){
-      if(typeof deduireStockVeto==='function' && l.veto_id) await deduireStockVeto(pdvStock, l.veto_id, l.quantite);
+      if(typeof deduireStockVeto==='function' && l.veto_id){
+        const pris = await deduireStockVeto(pdvStock, l.veto_id, l.quantite);
+        if(Array.isArray(pris) && pris.length) lotsVeto[l.veto_id] = (lotsVeto[l.veto_id] || []).concat(pris);
+      }
       continue;
     }
     if(tp==='mp'){
@@ -1139,6 +1143,13 @@ async function _appliquerDeductionStock(lignes, pdvStock, refVente, opts){
     const totalRestant=rows.reduce((s,st)=>s+Number(st.qte_disponible||0),0)-besoin;
     const seuil=Number(rows[0].seuil_critique||0);
     if(totalRestant<=seuil && typeof envoyerAlerteSeuil==='function'){ envoyerAlerteSeuil(pdvStock,l.formule_nom,Math.max(0,totalRestant),seuil); }
+  }
+  // 24/12 : quels lots véto sont partis (n° de lot, péremption) — ils suivent le produit jusque dans AGRI-X.
+  // Le stock est déjà sorti : un échec ici ne bloque rien, mais on le DIT.
+  for(const vid of Object.keys(lotsVeto)){
+    if(!refVente) break;
+    const{error:eLot}=await SB.from('gp_ventes_lignes').update({veto_lots:lotsVeto[vid]}).eq('vente_id',refVente).eq('veto_id',vid);
+    if(eLot){ const dit='⚠️ Lots du produit véto non notés sur la vente : '+eLot.message; if(typeof notify==='function') notify(dit,'r'); console.warn(dit); }
   }
 }
 

@@ -2804,6 +2804,10 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
           <div class="fr"><label>Date de péremption</label><input type="date" id="vtk_perem"></div>
         </div>
         <div class="fg2">
+          <div class="fr"><label>N° de lot <span style="font-weight:400;color:var(--textm)">(imprimé sur la boîte)</span></label><input type="text" id="vtk_lot" placeholder="ex : L2412A" maxlength="60"></div>
+          <div class="fr"></div>
+        </div>
+        <div class="fg2">
           <div class="fr"><label>Prix d'achat / unité (F)</label><input type="number" id="vtk_prix" placeholder="0" oninput="vetoMajTotalEntree()"></div>
           <div class="fr"><label>Fournisseur</label><input type="text" id="vtk_fourn" placeholder="Optionnel"></div>
         </div>
@@ -2912,6 +2916,8 @@ input[type=text],input[type=number],input[type=date],input[type=email],input[typ
     </div>
     <div class="fg2">
       <div class="fr"><label>Seuil alerte (unités)</label><input type="number" id="vcat_seuil" value="5"></div>
+      <div class="fr"><label>Délai d'attente viande (jours)</label><input type="number" id="vcat_delai_viande" min="0" step="1" placeholder="vide = pas connu · 0 = aucun"></div>
+      <div class="fr"><label>Délai d'attente œufs (jours)</label><input type="number" id="vcat_delai_oeufs" min="0" step="1" placeholder="vide = pas connu · 0 = aucun"></div>
       <div class="fr"><label>Prix sur le marché MIGNA</label><input type="number" id="vcat_migna_prix" placeholder="vide = prix comptoir">
         <label style="display:flex;gap:6px;align-items:center;font-size:11px;margin-top:6px;cursor:pointer;font-weight:400"><input type="checkbox" id="vcat_migna_exclu" style="width:auto"> Ne pas mettre sur MIGNA</label>
       </div>
@@ -4026,7 +4032,7 @@ try{
 <script src="js/production.js?v=2.54.0"></script>
 <script src="js/repartition_sadari.js?v=1.2.0"></script>
 <script src="js/agrix_pont.js?v=1.2.0"></script>
-<script src="js/ventes.js?v=2.55.0"></script>
+<script src="js/ventes.js?v=2.56.0"></script>
 <script src="js/idempotence.js?v=1.1.0"></script>
 <script src="js/produits_ferme.js?v=1.0.0"></script>
 <script src="js/emballages.js?v=1.4.0"></script>
@@ -4059,7 +4065,7 @@ try{
 <script src="js/reversements.js?v=2.26.2"></script>
 <script src="js/paiements_mp.js?v=2.52.0"></script>
 <script src="js/stock_pf.js?v=2.27.0"></script>
-<script src="js/veto.js?v=3.10.0"></script>
+<script src="js/veto.js?v=3.11.0"></script>
 <script src="js/alertes.js?v=2.52.0"></script>
 <script src="js/exports.js?v=2.26.1"></script>
 <script src="js/bilanss.js?v=2.56.0"></script>
