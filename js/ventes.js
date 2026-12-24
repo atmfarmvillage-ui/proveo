@@ -1088,6 +1088,7 @@ async function _appliquerDeductionStock(lignes, pdvStock, refVente, opts){
     ? _normFormule(s)
     : String(s||'').trim().toLowerCase().replace(/\s+/g,' ');
   pdvStock = pdvStock || 'Production';
+  const lotsVeto = {};   // 24/12 : les lots véto sortis, gardés sur la ligne de vente
   for(const l of (lignes||[])){
     const tp = l.type_produit || 'formule';
     if(tp==='ferme'){
@@ -1097,7 +1098,10 @@ async function _appliquerDeductionStock(lignes, pdvStock, refVente, opts){
     }
     if(tp==='prestation') continue;
     if(tp==='veto'){
-      if(typeof deduireStockVeto==='function' && l.veto_id) await deduireStockVeto(pdvStock, l.veto_id, l.quantite);
+      if(typeof deduireStockVeto==='function' && l.veto_id){
+        const pris = await deduireStockVeto(pdvStock, l.veto_id, l.quantite);
+        if(Array.isArray(pris) && pris.length) lotsVeto[l.veto_id] = (lotsVeto[l.veto_id] || []).concat(pris);
+      }
       continue;
     }
     if(tp==='mp'){
@@ -1139,6 +1143,13 @@ async function _appliquerDeductionStock(lignes, pdvStock, refVente, opts){
     const totalRestant=rows.reduce((s,st)=>s+Number(st.qte_disponible||0),0)-besoin;
     const seuil=Number(rows[0].seuil_critique||0);
     if(totalRestant<=seuil && typeof envoyerAlerteSeuil==='function'){ envoyerAlerteSeuil(pdvStock,l.formule_nom,Math.max(0,totalRestant),seuil); }
+  }
+  // 24/12 : quels lots véto sont partis (n° de lot, péremption) — ils suivent le produit jusque dans AGRI-X.
+  // Le stock est déjà sorti : un échec ici ne bloque rien, mais on le DIT.
+  for(const vid of Object.keys(lotsVeto)){
+    if(!refVente) break;
+    const{error:eLot}=await SB.from('gp_ventes_lignes').update({veto_lots:lotsVeto[vid]}).eq('vente_id',refVente).eq('veto_id',vid);
+    if(eLot){ const dit='⚠️ Lots du produit véto non notés sur la vente : '+eLot.message; if(typeof notify==='function') notify(dit,'r'); console.warn(dit); }
   }
 }
 
@@ -1961,6 +1972,7 @@ async function saveVente(){
   // Afficher bloc d'actions (Imprimer + WhatsApp) sous le formulaire
   const clientFinal = GP_CLIENTS.find(c=>c.id===clientId) || client;
   afficherActionsApresVente({...vente, lignes: lignes_a_insert}, clientFinal, total, remis, paye, monnaie);
+  if(typeof agxApresVente==='function') agxApresVente({...vente, lignes: lignes_a_insert}, clientFinal);
 
   // AUTO-OUVRIR WHATSAPP avec message adapté (nouveau client → + carte fidélité)
   const reste = Math.max(0, total - paye);
@@ -2433,12 +2445,14 @@ async function renderVentes(){
         ${v.statut_paiement!=='paye'?`<button class="btn btn-g btn-sm" onclick="ouvrirPaiementVente('${v.id}')" title="Encaisser un paiement" style="padding:4px 7px">💳</button>`:''}
         <button class="btn btn-out btn-sm" onclick="envoyerWAVente('${v.id}')" title="WhatsApp" style="color:#25D366;border-color:rgba(37,211,102,.3);padding:4px 7px">📲</button>
         <button class="btn btn-print btn-sm" onclick="imprimerVente('${encodeURIComponent(JSON.stringify(v)).replace(/'/g, '%27')}')">🖨️</button>
+        ${typeof agxBoutonVente==='function'?agxBoutonVente(v):''}
         ${(typeof canModify==='function' ? canModify(v) : GP_ROLE==='admin')?`
           <button class="btn btn-out btn-sm" onclick="ouvrirModifierVente('${v.id}')" title="${GP_ROLE==='admin'?'Modifier':'Modifier — pendant 24 h après ta saisie'}" style="padding:4px 7px">✏️</button>
           <button class="btn btn-red btn-sm" onclick="supprimerVente('${v.id}')" title="${GP_ROLE==='admin'?'Supprimer':'Supprimer — pendant 24 h après ta saisie'}" style="padding:4px 7px">✕</button>
         `:''}
       </td>
     </tr>`).join('')}</tbody></table>`:`<div style="color:var(--textm);font-size:12px;padding:10px">Aucune vente ${r.label}.</div>`;
+  if(typeof agxMajBoutons==='function') agxMajBoutons();
 }
 
 async function updateVentesKPIs(){
@@ -3625,6 +3639,8 @@ async function supprimerVente(id){
     notify(_m,'r'); try{ alert('⚠️ '+_m); }catch(_){}
     await renderVentes(); return;
   }
+
+  if(typeof agxSuivre==='function') agxSuivre(id);   // vente envoyée dans AGRI-X : la ferme suit
 
   // 5. Audit log
   try{

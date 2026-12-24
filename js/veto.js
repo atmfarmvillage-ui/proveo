@@ -606,7 +606,7 @@ function renderVcatStock(p){
   const lotsTxt=lots.filter(l=>Number(l.qte||0)!==0).map(l=>{
     const jp=vetoJoursPeremption(l.date_peremption);
     const col=jp!=null&&jp<0?'var(--red)':(jp!=null&&jp<=30?'var(--gold)':'var(--textm)');
-    return `<span style="color:${col};margin-right:8px">${jp!=null&&jp<0?'⛔':''}${_vQ(l.qte)} → ${l.date_peremption||'sans date'}</span>`;
+    return `<span style="color:${col};margin-right:8px">${jp!=null&&jp<0?'⛔':''}${_vQ(l.qte)} → ${l.date_peremption||'sans date'}${l.numero_lot?' · lot '+_vEsc(l.numero_lot):''}</span>`;
   }).join('') || '<span style="color:var(--textm)">aucun lot</span>';
   const pdvs=['Production'].concat((GP_VETO_PDVS||[]).filter(n=>n!=='Production'));
   el.innerHTML=`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
@@ -797,6 +797,8 @@ function vetoOuvrirProduit(id){
   set('vcat_prix_achat', p?(p.prix_achat||''):'');
   set('vcat_prix_vente', p?(p.prix_vente||''):'');
   set('vcat_seuil', p?(p.seuil_alerte||5):5);
+  set('vcat_delai_viande', p&&p.delai_viande_j!=null?p.delai_viande_j:'');
+  set('vcat_delai_oeufs', p&&p.delai_oeufs_j!=null?p.delai_oeufs_j:'');
   set('vcat_desc', p?(p.description||''):'');
   set('vcat_soigne', p?(p.soigne||''):'');
   set('vcat_migna_prix', p?(p.migna_prix||''):'');
@@ -856,6 +858,9 @@ async function saveProduitVeto(){
     prix_achat:+g('vcat_prix_achat')||0,
     prix_vente:+g('vcat_prix_vente')||0,
     seuil_alerte:+g('vcat_seuil')||5,
+    // 24/12 (DG) : le délai d'attente part avec le produit dans AGRI-X. Vide = pas connu (jamais 0 par défaut : 0 veut dire « aucun délai »).
+    delai_viande_j:vetoDelaiLu(g('vcat_delai_viande')),
+    delai_oeufs_j:vetoDelaiLu(g('vcat_delai_oeufs')),
     description:g('vcat_desc').trim()||null,
     soigne:g('vcat_soigne').trim()||null,
     photo_url:g('vcat_photo').trim()||null,
@@ -892,6 +897,9 @@ async function saveProduitVeto(){
     delete rec.migna_exclu;
     ({error}=await ecrire(rec));
     if(!error && voulait) avertOrig+=' ⚠️ « Ne pas mettre sur MIGNA » NON retenu (colonne migna_exclu absente en base)';
+  }
+  if(error && /delai_(viande|oeufs)_j/.test(error.message||'')){
+    if(err) err.textContent='Les délais d\'attente ne sont pas encore connus de la base (SQL à passer). Rien n\'est enregistré : '+error.message; return;
   }
   if(error){ if(err)err.textContent='Erreur : '+error.message; return; }
   // Retirer AVANT de ré-afficher : sinon le rattrapage le republierait.
@@ -1281,6 +1289,7 @@ async function saveEntreeVeto(){
   const pdv=(document.getElementById('vtk_pdv')||{}).value;
   const qte=+((document.getElementById('vtk_qte')||{}).value)||0;
   const perem=(document.getElementById('vtk_perem')||{}).value||null;
+  const numLot=((document.getElementById('vtk_lot')||{}).value||'').trim()||null;
   const prix=+((document.getElementById('vtk_prix')||{}).value)||0;
   const fourn=((document.getElementById('vtk_fourn')||{}).value||'').trim()||null;
   // Plus de case pré-cochée : tant que l'origine n'est pas dite, on n'écrit rien.
@@ -1305,7 +1314,7 @@ async function saveEntreeVeto(){
     admin_id:GP_ADMIN_ID, pdv_nom:pdv,
     produit_id:produitId, produit_nom:(prod&&prod.nom)||'Produit véto',
     qte, unite:(prod&&prod.unite)||'unité',
-    prix_achat:prix, date_peremption:perem, fournisseur:fourn,
+    prix_achat:prix, date_peremption:perem, fournisseur:fourn, numero_lot:numLot,
     saisi_par:GP_USER&&GP_USER.id
   });
   if(error){ if(err)err.textContent='Erreur : '+error.message; return; }
@@ -1338,7 +1347,7 @@ async function saveEntreeVeto(){
   // Sans attendre — la saisie ne doit pas dépendre du réseau.
   vetoSyncMignaDispo(produitId);
 
-  ['vtk_qte','vtk_prix','vtk_fourn','vtk_perem'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
+  ['vtk_qte','vtk_prix','vtk_fourn','vtk_perem','vtk_lot'].forEach(id=>{const el=document.getElementById(id);if(el)el.value='';});
   vetoMajTotalEntree();
   if(avertDep && err) err.textContent=avertDep.trim();
   notify(`Entrée enregistrée : ${_vQ(qte)} ${(prod&&prod.unite)||''} de ${(prod&&prod.nom)||''} → ${pdv} ✓`
@@ -1968,9 +1977,13 @@ async function recrediterStockVeto(pdvNom, produitId, qte, produitNom){
 }
 
 // Déduit une quantité du stock véto d'un PDV en FIFO par date de péremption (les plus proches d'abord)
+// 24/12 : vide → null (pas connu) ; un nombre entier ≥ 0 → ce nombre.
+function vetoDelaiLu(t){ const s=String(t==null?'':t).trim().replace(',','.'); if(s==='') return null; const n=Math.round(Number(s)); return isFinite(n)&&n>=0?n:null; }
+// Retourne les lots sortis [{numero_lot, date_peremption, qte}] : la vente les garde (traçabilité, envoi vers AGRI-X).
 async function deduireStockVeto(pdvNom, produitId, qteAVendre){
+  const pris_lots=[];
   let reste=Number(qteAVendre||0);
-  if(reste<=0||!produitId||!pdvNom) return;
+  if(reste<=0||!produitId||!pdvNom) return pris_lots;
   const{data:lots}=await SB.from('gp_stock_veto').select('*')
     .eq('admin_id',GP_ADMIN_ID).eq('pdv_nom',pdvNom).eq('produit_id',produitId)
     .gt('qte',0)
@@ -1980,6 +1993,7 @@ async function deduireStockVeto(pdvNom, produitId, qteAVendre){
     const dispo=Number(l.qte||0);
     const pris=Math.min(dispo,reste);
     await SB.from('gp_stock_veto').update({qte:dispo-pris}).eq('id',l.id);
+    if(pris>0) pris_lots.push({ numero_lot:l.numero_lot||null, date_peremption:l.date_peremption||null, qte:Math.round(pris*1000)/1000 });
     reste-=pris;
   }
   // LE RESTE NON DÉDUIT NE DOIT PAS DISPARAÎTRE. Les lots sont épuisés avant la
@@ -1997,4 +2011,5 @@ async function deduireStockVeto(pdvNom, produitId, qteAVendre){
   // Point de passage de TOUTES les sorties — vente, corbeille, perte, casse.
   // Lancé sans attendre : la vente ne doit pas patienter sur le réseau.
   vetoSyncMignaDispo(produitId);
+  return pris_lots;
 }
