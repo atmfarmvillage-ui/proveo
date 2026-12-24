@@ -95,6 +95,73 @@ function _feModal(){
   return m;
 }
 
+// ── RÉSULTATS TERRAIN (24/12) : ce que la formule a donné chez les fermes, lu dans AGRI-X ──────────────
+// Les essais d'aliment des fermes ouvertes à SADARI où un lot mange cette formule (rangée par une vente SADARI,
+// ou aliment portant exactement ce nom). Gain par jour, morts, diarrhées, indice : AUCUN franc ne sort d'AGRI-X.
+function feTerrainHtml(d, nomFormule){
+  const E = (d && d.essais) || [];
+  const nb = (x, k) => x == null ? '—' : String(Math.round(Number(x) * Math.pow(10, k || 0)) / Math.pow(10, k || 0)).replace('.', ',');
+  const jj = s => String(s || '').slice(0, 10).split('-').reverse().slice(0, 2).join('/');
+  if(!E.length) return `<div style="font-size:13px;color:var(--textm)">Aucun essai dans AGRI-X pour cette formule${d && d.fermes === 0 ? ' : aucune ferme n\'est encore ouverte à SADARI' : ''}.
+    <br>Pour en avoir un : dans AGRI-X, page 📈 Évolution des pesées → « Nouvel essai », avec un lot nourri par cette formule (vendue par SADARI, ou aliment au nom exact « ${_feEsc(nomFormule)} »).</div>`;
+  const td = 'padding:3px 6px;border-bottom:1px solid var(--border)';
+  return E.map(e => {
+    const [A, B] = e.groupes, V = e.verdict || {};
+    const moi = g => g && g.cetteFormule;
+    const tete = g => `${g.groupe} · ${_feEsc(g.lot)}${moi(g) ? ' <span style="color:var(--green)">◀ cette formule</span>' : ''}`;
+    const ligne = (lib, f, ec, bon) => { const col = ec == null || !bon ? 'var(--textm)' : ((bon === 'haut') === (ec > 0) ? 'var(--green)' : 'var(--red)');
+      return `<tr><td style="${td};color:var(--textm)">${lib}</td><td style="${td};text-align:right">${f(A)}</td><td style="${td};text-align:right">${f(B)}</td><td style="${td};text-align:right;color:${col}">${ec == null ? '' : (ec > 0 ? '+' : '') + nb(ec, 1) + ' %'}</td></tr>`; };
+    let verdict;
+    if(V.attente === 'lot') verdict = '⚠️ Un des deux lots est introuvable.';
+    else if(V.attente === 'mélange') verdict = '⚠️ Essai mélangé : un lot a mangé un autre aliment. Pas de conclusion.';
+    else if(V.attente === 'pesées') verdict = '⏳ Il manque des pesées pour conclure.';
+    else if(V.attente) verdict = `⏳ Trop tôt pour conclure (encore ${_feEsc(V.attente)} de pesées).`;
+    else if(!V.vite) verdict = 'Les deux lots grandissent à la même vitesse.';
+    else { const g = e.groupes.find(x => x.groupe === V.vite);
+      verdict = moi(g) ? `🏆 <b>Cette formule gagne</b> : +${nb(Math.abs(V.ecartGmq), 1)} % de gain par jour.` : `❌ <b>L'autre aliment gagne</b> (${_feEsc(g.aliment)}) : cette formule fait ${nb(Math.abs(V.ecartGmq), 1)} % de gain par jour en moins.`; }
+    const etat = e.statut === 'termine' ? `terminé le ${jj(e.date_fin)}` : `J${e.jour}/${e.duree_jours || 28}`;
+    return `<div style="border:1px solid var(--border);border-radius:8px;padding:8px;margin-top:8px">
+      <div style="font-weight:700;font-size:13px">${_feEsc(e.ferme)} — ${_feEsc(e.nom)} <span style="font-weight:400;color:var(--textm)">· départ ${jj(e.date_debut)} · ${etat}</span></div>
+      <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-top:4px">
+        <tr style="font-weight:700"><td style="${td}"></td><td style="${td};text-align:right">${tete(A)}</td><td style="${td};text-align:right">${tete(B)}</td><td style="${td};text-align:right">B / A</td></tr>
+        ${ligne('Aliment', g => _feEsc(g.aliment))}
+        ${ligne('Têtes départ → maintenant', g => `${g.effDepart ?? '—'} → ${g.eff ?? '—'}`)}
+        ${ligne('Poids départ → dernier', g => g.p0 ? `${nb(g.p0.moyenne, 2)} → ${g.p1 ? nb(g.p1.moyenne, 2) : '—'} kg` : '—')}
+        ${ligne('<b>Gain par jour</b>', g => g.gmq != null ? `<b>${g.gmq} g/j</b>` : '—', e.ecarts && e.ecarts.gmq, 'haut')}
+        ${ligne('Morts', g => `${g.morts}${g.mortPct != null ? ` (${nb(g.mortPct, 1)} %)` : ''}`)}
+        ${ligne('Jours avec diarrhée', g => String(g.diarrhees))}
+        ${ligne('Mangé par tête et par jour', g => g.consoTeteJ != null ? g.consoTeteJ + ' g' : '—')}
+        ${ligne('Indice (kg aliment / kg gagné)', g => nb(g.ic, 2), e.ecarts && e.ecarts.ic, 'bas')}
+      </table>
+      <div style="font-size:13px;margin-top:6px">${verdict}</div>
+      ${(e.alertes || []).length ? `<div style="font-size:12px;color:var(--red)">${e.alertes.map(_feEsc).join('<br>')}</div>` : ''}
+      ${e.groupes.some(g => (g.manque || []).length) ? `<div style="font-size:12px;color:var(--orange)">${e.groupes.filter(g => g.manque.length).map(g => `${_feEsc(g.lot)} : il manque ${_feEsc(g.manque.join(', '))}`).join('<br>')}</div>` : ''}
+      ${e.groupes.some(g => g.cetteFormule === 'nom') ? '<div style="font-size:11.5px;color:var(--textm)">Relié par le nom de l\'aliment dans la ferme (pas encore par une vente SADARI).</div>' : ''}
+    </div>`;
+  }).join('');
+}
+async function feTerrainCharger(nom, zoneId){
+  const z = document.getElementById(zoneId); if(!z) return;
+  z.innerHTML = '<div style="font-size:13px;color:var(--textm)">Lecture d\'AGRI-X…</div>';
+  try{
+    if(typeof _agxAppel !== 'function') throw new Error('module AGRI-X non chargé');
+    const d = await _agxAppel('essais?formule=' + encodeURIComponent(nom));
+    if(document.getElementById(zoneId) === z) z.innerHTML = feTerrainHtml(d, nom);
+  }catch(e){ z.innerHTML = `<div style="font-size:13px;color:var(--red)">Résultats terrain non lus : ${_feEsc(e.message || e)}</div>`; }
+}
+function feTerrain(id){
+  const f = FORMULES_SADARI.find(x => x.id === id);
+  if(!f){ notify('Formule introuvable : rechargez la page.', 'r'); return; }
+  const m = _feModal();
+  m.innerHTML = `<div style="background:var(--card);color:var(--text);border-radius:12px;max-width:640px;width:100%;padding:16px;margin-top:20px">
+    <div style="font-weight:700;font-size:16px;margin-bottom:2px">🧪 Résultats terrain</div>
+    <div style="font-size:13px;color:var(--textm);margin-bottom:8px">${_feEsc(f.nom)} — essais d'aliment suivis dans AGRI-X (fermes ouvertes à SADARI). Aucun prix de la ferme n'est montré.</div>
+    <div id="fe-terrain"></div>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn btn-out btn-sm" onclick="feFermer()">Fermer</button></div></div>`;
+  m.style.display = 'flex';
+  feTerrainCharger(f.nom, 'fe-terrain');
+}
+
 function feFermer(){
   const m = document.getElementById('fe-modal');
   if(m){ m.style.display = 'none'; m.innerHTML = ''; }
@@ -121,6 +188,8 @@ async function feOuvrir(id){
     <select id="fe-cible" onchange="feAfficherEcarts()" style="width:100%;margin:4px 0 10px">${opts}</select>
     ${sur ? '' : '<div style="font-size:13px;color:var(--orange);margin:-4px 0 10px">Plusieurs formules de production peuvent correspondre : choisissez celle que cet essai remplace.</div>'}
     <div id="fe-ecarts"></div>
+    <div style="font-weight:700;font-size:13px;margin-top:10px">🧪 Résultats terrain (AGRI-X)</div>
+    <div id="fe-terrain-prod"></div>
     <div style="font-size:12px;color:var(--textm);margin:10px 0">Le nom, le prix, le sac, le stock et l'historique des ventes ne changent pas : seule la recette change.
       L'ancienne recette est gardée de côté sous le nom <b id="fe-archive"></b>.
       La formule d'essai disparaît de la fabrication ; ses lots restent dans l'historique.</div>
@@ -132,6 +201,7 @@ async function feOuvrir(id){
     </div></div>`;
   m.style.display = 'flex';
   feAfficherEcarts();
+  feTerrainCharger(essai.nom, 'fe-terrain-prod');
   // Les lots déjà faits avec l'essai : la preuve qu'il a été essayé.
   try{
     const { count, error } = await SB.from('gp_lots').select('id', { count: 'exact', head: true })
